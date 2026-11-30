@@ -318,7 +318,7 @@ func (s *Shell) workspace(c *ui.Context, p Palette) {
 			})
 			ui.TextArea(c, &s.input).Label("工具输入").Placeholder("在这里粘贴 JSON…").Grow(1).MinHeight(0).Disabled(s.busy).
 				OnChange(s.inputChanged)
-			ui.Row(c).Height(32).Children(func() {
+			ui.Row(c).Height(32).Shrink(0).Children(func() {
 				ui.Text(c, fmt.Sprintf("%s · 最多 1 MiB", textSize(s.input))).FontSize(11).TextColor(p.Theme.TextMuted)
 			})
 		})
@@ -328,7 +328,7 @@ func (s *Shell) workspace(c *ui.Context, p Palette) {
 				ui.Button(c, "用作输入").Disabled(s.busy || s.output == "" || len(s.output) > tool.MaxInputBytes || s.jsonOperation == jsonfmt.Validate).OnClick(func() { s.input = s.output; s.inputChanged() })
 			})
 			ui.TextArea(c, &s.output).Label("工具结果").Placeholder("运行结果会显示在这里").Grow(1).MinHeight(0).ReadOnly(true)
-			ui.Row(c).Gap(8).Children(func() {
+			ui.Row(c).Height(32).Shrink(0).Gap(8).Children(func() {
 				ui.Text(c, textSize(s.output)).FontSize(11).TextColor(p.Theme.TextMuted).Grow(1)
 				if ui.Button(c, "复制结果").Disabled(s.output == "" || s.busy).Clicked() {
 					c.WriteClipboardThen(s.output, func(err error) {

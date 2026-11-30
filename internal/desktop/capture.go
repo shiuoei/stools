@@ -115,7 +115,9 @@ func (s *Shell) capturePage(c *ui.Context, p Palette) {
 			s.captureToolbar(c, p)
 		}
 		s.captureCanvas(c, p)
-		ui.Row(c).Gap(8).Children(func() {
+		// Font metrics vary by platform; let export actions wrap before they
+		// push the close button outside the minimum-width window.
+		ui.Row(c).Gap(8).Wrap().Shrink(0).Children(func() {
 			for _, action := range []struct{ id, label string }{{"copy", "复制图片"}, {"save", "保存图片"}, {"pin", "置顶贴图"}, {"ocr", "识别文字"}, {"upload", "上传图床"}, {"copyClose", "复制并关闭"}} {
 				ui.Button(c.Key(action.id), action.label).Disabled(a.busy || a.rendering || s.d.Capture == nil).OnClick(func() { s.captureOutput(action.id) })
 			}
