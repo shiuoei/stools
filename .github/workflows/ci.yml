@@ -39,7 +39,26 @@ jobs:
         run: test -z "$(gofmt -l $(git ls-files '*.go'))"
       - run: go vet ./...
       - run: go tool mygo vet .
-      - run: go test ./...
+      - name: Tests
+        shell: bash
+        run: |
+          # Keep the original test exit code while surfacing failures in the
+          # public job annotations, even when downloading logs requires login.
+          set +e
+          go test ./... 2>&1 | tee "$RUNNER_TEMP/stools-tests.log"
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            while IFS= read -r line; do
+              case "$line" in
+                *'--- FAIL:'*|*'.go:'*|*'panic:'*)
+                  line=${line//'%'/'%25'}
+                  line=${line//$'\r'/'%0D'}
+                  printf '::error title=Go test failure::%s\n' "$line"
+                  ;;
+              esac
+            done < "$RUNNER_TEMP/stools-tests.log"
+          fi
+          exit "$result"
       - run: go build ./...
       - name: Windows packaging
         if: runner.os == 'Windows'
