@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.3'
+          check-latest: false
+          cache: true
+      - name: Linux runtime libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-0 libpango-1.0-0 libpangocairo-1.0-0
+      - name: Format
+        shell: bash
+        run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+      - run: go vet ./...
+      - run: go tool mygo vet .
+      - run: go test ./...
+      - run: go build ./...
+      - name: Windows packaging
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory -Force resources/windows-amd64/bin | Out-Null
+          go build -trimpath -o resources/windows-amd64/bin/stools-recorder.exe ./cmd/stools-recorder
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go tool mygo build -platform windows/amd64 -skip-installer

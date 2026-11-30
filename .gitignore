@@ -1,0 +1,15 @@
+/build/
+/.mygo/
+mygo_windows_*.syso
+/artifacts/
+*.exe
+*.test
+*.key
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.log
+.DS_Store
+Thumbs.db
