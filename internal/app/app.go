@@ -63,7 +63,11 @@ func Run() error {
 	var ports *portController
 	var custom *customsController
 	var records *recorderController
+	var startup *startupController
 	defer func() {
+		if startup != nil {
+			startup.workers.Wait()
+		}
 		if shell != nil {
 			shell.WaitDirectory()
 			shell.WaitPorts()
@@ -154,6 +158,7 @@ func Run() error {
 		directoryActions := &desktop.DirectoryActions{}
 		portActions := &desktop.PortActions{}
 		recordActions := &desktop.RecorderActions{}
+		startupActions := &desktop.StartupActions{}
 		downloadDirectory, _ := mygo.App.Path(mygo.PathDownloads)
 		customActions := &desktop.CustomsActions{Downloads: downloadDirectory}
 		shell = desktop.New(desktop.Dependencies{
@@ -164,6 +169,7 @@ func Run() error {
 			Ports:     portActions,
 			Customs:   customActions,
 			Recorder:  recordActions,
+			Startup:   startupActions,
 			Dispatch:  func(fn func()) { win.Update(fn) },
 			OpenPath:  mygo.Shell.OpenPath,
 			SavePreferences: func(p settings.Preferences, done func(error)) {
@@ -188,10 +194,13 @@ func Run() error {
 			StateKey: "main", Content: ui.View(shell.View),
 		})
 		win.OnClosed(shell.Close)
+		startup = &startupController{main: win}
+		*startupActions = *startup.actions()
 		records = &recorderController{main: win, needsAttention: shell.RecordingNeedsAttention, isRunning: shell.RecordingActive, requestSave: shell.RequestRecordingSave, requestStop: shell.StopRecording, togglePause: shell.ToggleRecordingPause}
 		*recordActions = *records.actions()
 		win.OnClose(records.beforeClose)
 		win.OnFocus(func() {
+			shell.RefreshStartup()
 			if shell.CustomsKeyboardActive() {
 				shell.PauseCustoms()
 			}

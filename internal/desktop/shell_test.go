@@ -35,6 +35,10 @@ func fixture(t *testing.T) (*Shell, chan func()) {
 		Dispatch:        func(fn func()) { queue <- fn },
 		SavePreferences: func(_ settings.Preferences, done func(error)) { done(nil) },
 		OpenPath:        func(string) error { return nil },
+		Startup: &StartupActions{
+			Read: func(_ context.Context, done func(bool, error)) { done(false, nil) },
+			Set:  func(_ context.Context, enabled bool, done func(bool, error)) { done(enabled, nil) },
+		},
 	})
 	t.Cleanup(func() { s.Close(); runner.Wait() })
 	return s, queue
@@ -193,12 +197,15 @@ func TestPreview(t *testing.T) {
 					if page == "workspace" {
 						s.input = `{"name":"STools","ready":true}`
 					}
+					if page == "settings" {
+						s.RefreshStartup()
+					}
 					tt := ui.NewTester(s.View, int(size.w), int(size.h))
 					for _, a := range tt.AccessAll() {
 						if a.Role == ui.RoleButton && a.Name == "" {
 							t.Fatal("unnamed button")
 						}
-						if a.Role != ui.RoleButton {
+						if a.Role != ui.RoleButton && a.Role != ui.RoleSwitch {
 							continue
 						}
 						b := a.Bounds

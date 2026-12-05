@@ -38,6 +38,7 @@ type Dependencies struct {
 	Ports           *PortActions
 	Customs         *CustomsActions
 	Recorder        *RecorderActions
+	Startup         *StartupActions
 }
 
 type Shell struct {
@@ -77,6 +78,7 @@ type Shell struct {
 	customsActive    atomic.Bool
 	recording        recorderState
 	recordWorkers    sync.WaitGroup
+	startup          startupState
 }
 
 func New(d Dependencies) *Shell {
@@ -90,6 +92,10 @@ func New(d Dependencies) *Shell {
 }
 
 func (s *Shell) Close() {
+	if s.startup.cancel != nil {
+		s.startup.cancel()
+	}
+	s.startup.job++
 	s.stopRecordingAudioTest()
 	if s.recording.cancel != nil {
 		s.recording.cancel()
@@ -238,6 +244,9 @@ func (s *Shell) nav(c *ui.Context, p Palette, page, label string, glyph *ui.SVG,
 			s.leavePorts()
 		}
 		s.page = page
+		if page == "settings" {
+			s.RefreshStartup()
+		}
 	})
 }
 
@@ -439,7 +448,7 @@ func (s *Shell) setTheme(theme string) {
 }
 
 func (s *Shell) settings(c *ui.Context, p Palette) {
-	header(c, "设置", "调整外观，管理本地应用数据。")
+	header(c, "设置", "调整外观、启动方式与本地应用数据。")
 	panel(c, p).Children(func() {
 		ui.Text(c, "外观").FontSize(16).Bold()
 		ui.Text(c, "选择适合当前工作环境的主题。").TextColor(p.Theme.TextMuted)
@@ -453,6 +462,7 @@ func (s *Shell) settings(c *ui.Context, p Palette) {
 			}
 		})
 	})
+	s.startupSettings(c, p)
 	panel(c, p).Children(func() {
 		ui.Text(c, "本地数据").FontSize(16).Bold()
 		ui.Text(c, "自动保存偏好和运行日志。图片仅在主动保存或上传时导出。").TextColor(p.Theme.TextMuted)
