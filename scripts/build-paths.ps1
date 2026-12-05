@@ -71,15 +71,26 @@ function Exit-StoolsBuildEnvironment([hashtable]$Saved) {
   }
 }
 
+function Open-StoolsWorkspaceLock([string]$Path, [IO.FileMode]$Mode) {
+  # .NET maps every FileShare value except None to a shared flock on Unix.
+  # Windows needs Delete sharing so cleanup can remove a workspace while
+  # holding its lock. Unix permits unlinking a file held with FileShare.None.
+  $share = [IO.FileShare]::None
+  if ([IO.Path]::DirectorySeparatorChar -eq '\') { $share = [IO.FileShare]::Delete }
+  return [IO.File]::Open($Path, $Mode, [IO.FileAccess]::ReadWrite, $share)
+}
+
 function New-StoolsBuildSource {
   $token = [guid]::NewGuid().ToString('N')
   $source = Resolve-StoolsBuildPath (Join-Path $script:StoolsReleaseRoot ('_work/source-' + $token))
   New-Item -ItemType Directory -Path $source -Force | Out-Null
   $owner = @{ schema = 1; token = $token; project = $script:StoolsProjectRoot }
-  [IO.File]::WriteAllText((Join-Path $source '.stools-work.json'), ($owner | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
-  $lock = [IO.File]::Open((Join-Path $source '.stools-work.lock'), [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Delete)
+  $lock = Open-StoolsWorkspaceLock (Join-Path $source '.stools-work.lock') ([IO.FileMode]::CreateNew)
   $workspace = [pscustomobject]@{ Path = $source; Token = $token; Lock = $lock }
   try {
+    # Publish ownership only after taking the lock so concurrent cleanup cannot
+    # claim a freshly created Unix file before flock has been acquired.
+    [IO.File]::WriteAllText((Join-Path $source '.stools-work.json'), ($owner | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     foreach ($name in @('main.go', 'main_e2e.go', 'go.mod', 'go.sum', 'mygo.json', 'CHANGELOG.md', 'RELEASES.md', 'cmd', 'internal', 'resources')) {
       Copy-Item -LiteralPath (Join-Path $script:StoolsProjectRoot $name) -Destination $source -Recurse
     }
@@ -121,7 +132,7 @@ function Clear-StoolsBuildWork {
     try { $marker = Get-Content -LiteralPath $markerPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { continue }
     if (@('schema','project','token' | Where-Object { $_ -notin $marker.PSObject.Properties.Name }).Count) { continue }
     if ($marker.schema -ne 1 -or $marker.project -ne $script:StoolsProjectRoot -or $dir.Name -cne ('source-' + $marker.token)) { continue }
-    try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Delete) }
+    try { $lock = Open-StoolsWorkspaceLock $lockPath ([IO.FileMode]::Open) }
     catch [IO.IOException] { continue } # Another command still owns this workspace.
     Remove-StoolsBuildSource ([pscustomobject]@{ Path = $dir.FullName; Token = $marker.token; Lock = $lock })
     Write-Output "Removed inactive workspace $($dir.Name)"

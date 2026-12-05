@@ -28,6 +28,7 @@ try {
 
   $active = New-StoolsBuildSource
   if (-not (Test-Path -LiteralPath (Join-Path $active.Path 'main_e2e.go'))) { throw 'Native smoke-test entry missing from workspace' }
+  Expect-Failure { $unexpected = Open-StoolsWorkspaceLock (Join-Path $active.Path '.stools-work.lock') ([IO.FileMode]::Open); $unexpected.Dispose() } '*'
   $abandoned = New-StoolsBuildSource
   $abandoned.Lock.Dispose()
   $unowned = Join-Path $script:StoolsReleaseRoot '_work/source-unowned'
@@ -37,6 +38,36 @@ try {
   if (-not (Test-Path -LiteralPath $active.Path)) { throw 'Active workspace removed' }
   if (Test-Path -LiteralPath $abandoned.Path) { throw 'Abandoned owned workspace retained' }
   if (-not (Test-Path -LiteralPath (Join-Path $unowned 'keep.txt'))) { throw 'Unowned workspace modified' }
+
+  # A separate PowerShell process must also leave the parent's live workspace
+  # intact. Use ArgumentList rather than interpolating file paths into code.
+  $probeScript = Join-Path $fixture 'cleanup-probe.ps1'
+  [IO.File]::WriteAllText($probeScript, @'
+param($SharedScript, $ProjectRoot, $ReleaseRoot, $ActivePath)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. $SharedScript
+$script:StoolsProjectRoot = $ProjectRoot
+$script:StoolsReleaseRoot = $ReleaseRoot
+Clear-StoolsBuildWork
+if (-not (Test-Path -LiteralPath $ActivePath)) { throw 'Another process removed the active workspace' }
+'@, [Text.UTF8Encoding]::new($false))
+  $startInfo = [Diagnostics.ProcessStartInfo]::new()
+  $startInfo.FileName = (Get-Process -Id $PID).Path
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  foreach ($argument in @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $probeScript,
+    (Join-Path $PSScriptRoot 'build-paths.ps1'), $script:StoolsProjectRoot, $script:StoolsReleaseRoot, $active.Path)) {
+    $startInfo.ArgumentList.Add($argument)
+  }
+  $probe = [Diagnostics.Process]::Start($startInfo)
+  try {
+    if (-not $probe.WaitForExit(15000)) { throw 'Workspace cleanup probe timed out' }
+    if ($probe.ExitCode -ne 0) { throw 'Cross-process workspace lock test failed' }
+  } finally {
+    if (-not $probe.HasExited) { $probe.Kill(); $probe.WaitForExit() }
+    $probe.Dispose()
+  }
   $activePath = $active.Path
   Remove-StoolsBuildSource $active
   if (Test-Path -LiteralPath $activePath) { throw 'Workspace not cleaned on completion' }
@@ -59,7 +90,7 @@ try {
   Expect-Failure { Test-StoolsBuildReceipt $selected '0.7.0' } '*unexpected files*'
   Write-StoolsBuildReceipt $layout '0.7.0' 'failed'
   Expect-Failure { Get-StoolsBuildLayout -Version '0.7.0' } '*incomplete or failed*'
-  Write-Output 'Build path, ownership/lock cleanup, custom output, failed build and artifact integrity tests passed.'
+  Write-Output 'Build path, same-process/cross-process workspace locks, cleanup, custom output, failed build and artifact integrity tests passed.'
 } finally {
   $script:StoolsProjectRoot = $originalProject
   $script:StoolsReleaseRoot = $originalReleases
