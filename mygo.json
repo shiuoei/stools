@@ -5,5 +5,12 @@
   "version": "0.7.0",
   "icon": "resources/icon.png",
   "main": ".",
-  "out": "build"
+  "out": "build/releases",
+  "updates": {
+    "github": "shiuoei/stools",
+    "tagPrefix": "v",
+    "publicKey": "dWA8J46eM6sDAxYX4glUiiSfG3laA98A6CoEdMDbMRs=",
+    "changelog": "RELEASES.md",
+    "deltas": 3
+  }
 }

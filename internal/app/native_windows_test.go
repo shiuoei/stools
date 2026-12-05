@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -188,11 +189,81 @@ func waitNative(t *testing.T, fn func() bool) {
 	t.Fatal("native workflow did not reach expected state")
 }
 
+func verifyNativeUpdater(t *testing.T, client *nativeClient, mainID int, exe string) {
+	t.Helper()
+	before, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeHash := sha256.Sum256(before)
+	client.act(mainID, "关于", "press", "")
+	client.act(mainID, "检查更新", "press", "")
+	updateID := 0
+	waitNative(t, func() bool {
+		for _, w := range client.windows() {
+			if w.Title == "软件更新" && w.Visible {
+				updateID = w.ID
+				return true
+			}
+		}
+		return false
+	})
+	// A MyGoSurface confirms that the updater is a native UI window.
+	client.surface(updateID)
+	waitNative(t, func() bool {
+		for _, node := range client.tree(updateID) {
+			if strings.Contains(node.Label, "99.0.0") {
+				return true
+			}
+		}
+		return false
+	})
+	client.act(updateID, "安装更新", "press", "")
+	waitNative(t, func() bool {
+		for _, node := range client.tree(updateID) {
+			if strings.Contains(node.Label, "not signed with the app's key") {
+				return true
+			}
+		}
+		return false
+	})
+	after, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sha256.Sum256(after) != beforeHash {
+		t.Fatal("rejected update changed the running executable")
+	}
+	client.act(updateID, "好", "press", "")
+	waitNative(t, func() bool {
+		for _, w := range client.windows() {
+			if w.ID == updateID && w.Visible {
+				return false
+			}
+		}
+		return true
+	})
+	t.Log("native Chinese updater rejected a foreign signature; executable unchanged")
+}
+
 func TestNativeCaptureWorkflow(t *testing.T) {
+	testNativeWorkflow(t, false)
+}
+
+func TestNativeUpdaterWorkflow(t *testing.T) {
+	testNativeWorkflow(t, true)
+}
+
+func testNativeWorkflow(t *testing.T, updaterOnly bool) {
+	t.Helper()
 	if os.Getenv("STOOLS_NATIVE_E2E") != "1" {
 		t.Skip("set STOOLS_NATIVE_E2E=1 with -tags e2e")
 	}
-	root, err := filepath.Abs("../../artifacts")
+	source := os.Getenv("STOOLS_BUILD_SOURCE")
+	if source == "" {
+		t.Fatal("run scripts/stools.ps1 native-smoke to stage the build inside build/releases")
+	}
+	root, err := filepath.Abs("../../build/releases/native-smoke")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,8 +274,8 @@ func TestNativeCaptureWorkflow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	buildRoot := filepath.Join(root, "native-build")
-	build := exec.CommandContext(ctx, "go1.27.3", "tool", "mygo", "build", "-debug", "-platform", "windows/amd64", "-skip-installer", "-o", buildRoot)
-	build.Dir = filepath.Dir(root)
+	build := exec.CommandContext(ctx, "go", "tool", "mygo", "build", "-debug", "-platform", "windows/amd64", "-skip-installer", "-o", buildRoot)
+	build.Dir = source
 	build.Env = append(os.Environ(), "GOFLAGS=-tags=e2e")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("native test build: %v\n%s", err, out)
@@ -214,7 +285,14 @@ func TestNativeCaptureWorkflow(t *testing.T) {
 	// Suppress the helper's console without applying SW_HIDE to its native UI.
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	dataDir := t.TempDir()
-	cmd.Env = append(os.Environ(), "MYGO_AUTOMATION="+socket, "APPDATA="+dataDir, "LOCALAPPDATA="+dataDir, "TMP="+dataDir, "STOOLS_TEST_BROWSER=1")
+	cmd.Env = append(os.Environ(), "MYGO_AUTOMATION="+socket, "APPDATA="+dataDir, "LOCALAPPDATA="+dataDir, "TMP="+dataDir)
+	if updaterOnly {
+		// Keep automation while exercising packaged updater behavior. The SDK
+		// deliberately disables updating in development mode.
+		cmd.Env = append(cmd.Env, "MYGO_ENV=production", "STOOLS_TEST_UPDATER=1")
+	} else {
+		cmd.Env = append(cmd.Env, "STOOLS_TEST_BROWSER=1")
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -230,6 +308,9 @@ func TestNativeCaptureWorkflow(t *testing.T) {
 			case <-exit:
 			case <-time.After(2 * time.Second):
 			}
+		}
+		if t.Failed() {
+			t.Logf("native test process stderr: %s", stderr.String())
 		}
 		_ = os.Remove(socket)
 	})
@@ -247,6 +328,10 @@ func TestNativeCaptureWorkflow(t *testing.T) {
 		}
 		return false
 	})
+	if updaterOnly {
+		verifyNativeUpdater(t, client, mainID, exe)
+		return
+	}
 	// All file operations below are confined to this test-created directory.
 	customsDir := filepath.Join(dataDir, "customs-fixture")
 	if err := os.Mkdir(customsDir, 0700); err != nil {

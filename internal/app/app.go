@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 	"github.com/shiuoei/stools/internal/desktop"
 	"github.com/shiuoei/stools/internal/logging"
@@ -27,6 +28,7 @@ func Run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
+	mygo.Use(native.New(nativeUpdaterOptions()))
 	dataDir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		return fmt.Errorf("resolve data directory: %w", err)
@@ -64,7 +66,11 @@ func Run() error {
 	var custom *customsController
 	var records *recorderController
 	var startup *startupController
+	var updates *updateController
 	defer func() {
+		if updates != nil {
+			updates.workers.Wait()
+		}
 		if startup != nil {
 			startup.workers.Wait()
 		}
@@ -137,6 +143,9 @@ func Run() error {
 		if records != nil {
 			records.close()
 		}
+		if updates != nil {
+			updates.close()
+		}
 		if custom != nil {
 			custom.close()
 		}
@@ -159,6 +168,7 @@ func Run() error {
 		portActions := &desktop.PortActions{}
 		recordActions := &desktop.RecorderActions{}
 		startupActions := &desktop.StartupActions{}
+		updateActions := &desktop.UpdateActions{}
 		downloadDirectory, _ := mygo.App.Path(mygo.PathDownloads)
 		customActions := &desktop.CustomsActions{Downloads: downloadDirectory}
 		shell = desktop.New(desktop.Dependencies{
@@ -170,6 +180,7 @@ func Run() error {
 			Customs:   customActions,
 			Recorder:  recordActions,
 			Startup:   startupActions,
+			Updates:   updateActions,
 			Dispatch:  func(fn func()) { win.Update(fn) },
 			OpenPath:  mygo.Shell.OpenPath,
 			SavePreferences: func(p settings.Preferences, done func(error)) {
@@ -194,6 +205,9 @@ func Run() error {
 			StateKey: "main", Content: ui.View(shell.View),
 		})
 		win.OnClosed(shell.Close)
+		updates = newUpdateController(win, logger)
+		*updateActions = *updates.actions()
+		win.OnClosed(updates.close)
 		startup = &startupController{main: win}
 		*startupActions = *startup.actions()
 		records = &recorderController{main: win, needsAttention: shell.RecordingNeedsAttention, isRunning: shell.RecordingActive, requestSave: shell.RequestRecordingSave, requestStop: shell.StopRecording, togglePause: shell.ToggleRecordingPause}

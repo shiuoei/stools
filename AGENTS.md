@@ -2,6 +2,8 @@
 
 - Use Go **1.27.3** and the pinned MyGo version from `go.mod`.
 - On this Windows workstation prefer `scripts/stools.ps1`; it pins both the CLI and child Go processes and restores environment variables afterward.
+- Keep all generated build files, source snapshots, helper executables, caches, temporary files, previews and release assets under `build/releases`. Do not create build directories elsewhere. Use the scripts so MyGo's generated resource files are confined to a staged source tree; `-Output` must remain within this root.
+- Development mirrors original sources into its isolated workspace for live reload. Clean only owned, inactive workspaces; preserve unmarked directories and release assets. Release packaging must follow the build receipt and validate artifact hashes, including custom output paths.
 - Read `docs/architecture.md` before structural changes. Keep business logic independent of MyGo under `internal/tool`.
 - Compose concrete dependencies in `internal/app`; don't add framework registries or a DI container.
 - Native UI state belongs to the main thread. Publish worker results with `Window.Update`, check task identity and window lifetime, and honor context cancellation.
@@ -14,5 +16,6 @@
 - Execute immutable file previews, never silently overwrite targets, and never recursively delete content created after preview. File paths, plans and results stay in memory. Run recycle-bin calls in the isolated helper process, not the visible window's main thread.
 - Keep screenshot snapshots immutable for workers. Share committed points in history and copy on write; do not copy full images for each undo step.
 - Run `scripts/stools.ps1 check` for functional changes; use `race` for concurrency changes, `preview` and image inspection for layout changes, and `build` for packaging changes.
-- MyGo packaging generates/removes a root `.syso` file. Do not run `build` or `native-smoke` concurrently with root-package `check`, `race`, or `go build`.
+- MyGo packaging generates/removes a `.syso` file in the staged source root under `build/releases`. Do not run `build` or `native-smoke` concurrently with root-package `check`, `race`, or `go build`.
 - Package with MyGo. Update `mygo.json`, `CHANGELOG.md` and `RELEASES.md` together when changing the application version.
+- Use MyGo's native updater for runtime updates. Keep signing private keys outside the repository and use `MYGO_UPDATER_PRIVATE_KEY` for release builds; preserve the configured public key for installed clients. Verify signed release artifacts before publication. Use `updater-smoke` to check the real native window and signature rejection.

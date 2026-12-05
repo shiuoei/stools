@@ -39,6 +39,14 @@ func fixture(t *testing.T) (*Shell, chan func()) {
 			Read: func(_ context.Context, done func(bool, error)) { done(false, nil) },
 			Set:  func(_ context.Context, enabled bool, done func(bool, error)) { done(enabled, nil) },
 		},
+		Updates: &UpdateActions{
+			Check: func() {},
+			Snapshot: func() UpdateSnapshot {
+				return UpdateSnapshot{Packaged: true, Enabled: true, AutomaticChecks: true, AvailableVersion: "0.8.0", LastCheck: time.Date(2026, 12, 5, 12, 30, 0, 0, time.Local)}
+			},
+			SetAutomaticChecks: func(bool) {},
+			OpenURL:            func(string) error { return nil },
+		},
 	})
 	t.Cleanup(func() { s.Close(); runner.Wait() })
 	return s, queue
@@ -205,7 +213,7 @@ func TestPreview(t *testing.T) {
 						if a.Role == ui.RoleButton && a.Name == "" {
 							t.Fatal("unnamed button")
 						}
-						if a.Role != ui.RoleButton && a.Role != ui.RoleSwitch {
+						if a.Role != ui.RoleButton && a.Role != ui.RoleSwitch && a.Role != ui.RoleCheckBox {
 							continue
 						}
 						b := a.Bounds

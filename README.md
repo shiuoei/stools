@@ -36,13 +36,14 @@ go1.27.3 download
 .\scripts\stools.ps1 dev
 ```
 
-脚本验证精确版本，同时设置子进程的 `PATH`、`GOROOT` 和 `GOTOOLCHAIN=local`，退出后恢复环境；不用修改全局 Go 安装。测试临时文件放在 `artifacts/_tmp`，避免 Windows 隔离临时目录影响重命名验证；产物目录通过独立模块标记排除在根模块检查之外。
+脚本验证精确版本，同时设置子进程的 `PATH`、`GOROOT` 和 `GOTOOLCHAIN=local`，退出后恢复环境；不用修改全局 Go 安装。构建、测试临时文件放在 `build/releases/_tmp`，Go/MyGo 缓存放在 `build/releases/_cache`，避免 Windows 隔离临时目录影响重命名验证；产物目录通过独立模块标记排除在根模块检查之外。
 
 ```powershell
 .\scripts\stools.ps1 check       # 格式、Go vet、MyGo vet、测试、编译
 .\scripts\stools.ps1 race        # 并发检查，需要本机 GCC
 .\scripts\stools.ps1 preview     # 导出工具页面的明暗主题 PNG
 .\scripts\stools.ps1 native-smoke # Windows GDI 与打包应用的原生窗口验证
+.\scripts\stools.ps1 updater-smoke # 独立原生更新窗口、错误签名拒绝与程序不变验证
 .\scripts\stools.ps1 recorder-smoke # 仅录制合成窗口，并验证 H.264/AAC 与独立进程
 .\scripts\stools.ps1 recorder-soak -RecordingSeconds 120 # 延长受控录制并完整解码生成音视频
 .\scripts\stools.ps1 build       # Windows 便携构建，跳过安装器
@@ -96,6 +97,7 @@ resources/icon.png          官方模板应用图标，发布前换为产品图�
 - JSON 格式化、压缩、校验、转义/反转义、自选缩进与递归键排序，保留数字精度和重复键；支持行列错误提示、粘贴与结果回填。
 - 浅色、深色、跟随系统；保存偏好，不保存工具输入与结果。
 - 设置页支持「开机自启」：登录系统后打开主窗口，可随时关闭或刷新系统实际状态。仅打包版可设置；Windows 使用当前用户启动项，无需管理员权限，移动便携版后需重新开启。
+- MyGo 原生签名自动更新：启动 10 秒后检查、之后每天一次；关于页和托盘支持手动检查，提供更新说明、验签安装、跳过和稍后重启，可关闭自动检查。
 - 文本工具后台执行、单任务限制与 30 秒超时；文件和网络工作流使用独立会话，可取消，关闭后拒绝迟到结果。
 - 单实例与重复启动聚焦；关闭主窗口退出，取消后台工作并收尾。
 - 标准用户目录、开发版数据隔离、日志大小轮转。
@@ -108,6 +110,65 @@ resources/icon.png          官方模板应用图标，发布前换为产品图�
 
 打包版通过 MyGo 的 `PathUserData` 和 `PathLogs` 访问标准用户目录；Windows 通常为 `%APPDATA%\STools` 和其 `logs` 子目录。开发版使用 `STools Dev` 独立目录。设置文件为 `settings.json`；日志只记录生命周期、工具 ID、耗时和是否成功，不记录输入、结果、异常载荷和业务错误详情。
 
-`mygo build` 生成图标、版本信息和平台清单；普通 `go build` 用于编译验证。`build` 命令生成 `build/windows-amd64/` 下的便携产物。需要安装器时运行 `scripts/stools.ps1 build -Installer`，MyGo 会获取 NSIS；可用 `-Output` 指定独立输出目录。便携分发需带齐主程序、`bin` 辅助程序和其他资源，解压后运行 `STools.exe`；偏好仍使用标准用户数据目录。macOS 签名和 dmg 在 Mac 上完成。Linux 原生 UI 运行依赖 GTK 3。
+`mygo build` 生成图标、版本信息和平台清单；普通 `go build` 用于编译验证。`build` 命令生成 `build/releases/<版本>/windows-amd64/` 下的便携产物。需要安装器时运行 `scripts/stools.ps1 build -Installer`，MyGo 会获取 NSIS；可用 `-Output` 指定 `build/releases` 内的独立输出目录，目录外路径及链接跳转会被拒绝。便携分发需带齐主程序、`bin` 辅助程序和其他资源，解压后运行 `STools.exe`；偏好仍使用标准用户数据目录。macOS 签名和 dmg 在 Mac 上完成。Linux 原生 UI 运行依赖 GTK 3。
 
-当前为 **0.7.0**。截图默认仅保留当前会话，保存、复制、OCR 与图床上传由用户主动触发。OCR 需本地 Tesseract，图床需兼容服务。macOS 截屏短暂使用临时 PNG，读取后删除。自动更新在渠道明确后配置公钥、发布源及 CI 私钥，再验证旧版升级。
+当前为 **0.7.0**。截图默认仅保留当前会话，保存、复制、OCR 与图床上传由用户主动触发。OCR 需本地 Tesseract，图床需兼容服务。macOS 截屏短暂使用临时 PNG，读取后删除。自动更新已配置 GitHub 发布源和项目公钥，发布私钥仅由仓库外备份与 CI Secret 提供。
+
+## 发布与签名自动更新
+
+桌面版使用固定 MyGo v0.10.0 的 `plugins/updater/native` 原生更新窗口，无 WebView。启用自动检查时，启动 10 秒后检查，之后每 24 小时检查；关于页及托盘可手动打开更新窗口。窗口提供说明、安装、跳过和稍后提醒，使用内置 Ed25519 公钥验证归档或增量后安装，再提供重启。自动下载由用户在原生更新窗口中选择，默认不自动安装。当前应用界面和更新窗口均为简体中文，更新窗口语言在启动时固定。关闭主窗口仍退出应用。
+
+开发版不自动联网更新，手动入口会由原生窗口说明不可用原因；安装位置不可写时也不会自动更新。尚未包含签名更新器的旧版本，需要先手动安装一次新版，之后才能自动升级。
+
+`mygo.json` 的 `updates` 声明 `github: shiuoei/stools`、`tagPrefix: v`、项目公钥、`changelog: RELEASES.md` 和最多 3 个增量基线。MyGo v0.10.0 对完整归档及增量包的 SHA-256 摘要做 Ed25519 签名；清单携带这些签名，清单 JSON 本身没有独立签名。运行时由 MyGo 验签，发布前另由 `cmd/stools-release` 检查签名、大小、版本和本仓库的下载 URL。
+
+### 更新签名密钥
+
+本项目公钥已配置在 `mygo.json`，私钥不入库、不写入构建目录或日志。本机专用密钥位于 `%APPDATA%\mygo\update-keys\stools\mygo-update.key`，公钥为同目录 `.pub` 文件；这类长期密钥是仓库外的安全配置，不属于构建产物。维护者应备份并长期复用同一私钥。新机器从受控备份恢复密钥，不能重新生成后直接替换公钥；丢失私钥后，原有客户端无法再接受新密钥签名的更新。
+
+仅首次初始化全新密钥时运行 `./scripts/stools.ps1 keygen`，命令使用固定 SDK 和 MyGo，并拒绝覆盖已有文件。现有项目无需再次生成。
+
+GitHub 仓库一次性设置：Settings → Secrets and variables → Actions → New repository secret，名称 `MYGO_UPDATER_PRIVATE_KEY`，值为与公钥匹配的 `mygo-update.key` 完整内容（一行 base64）。不要将私钥贴入 Issue、PR 或聊天。`GITHUB_TOKEN` 由 Actions 自动提供，仅发布作业授予 `contents: write`；若组织限制该权限，需要仓库管理员调整策略。
+
+### 标签自动发布
+
+发布前同步修改 `mygo.json` 的版本，并在 `CHANGELOG.md` 和 `RELEASES.md` 添加非空的对应版本章节。以下以 0.8.0 为例，将本次代码及工作流提交并推送后：
+
+```powershell
+git tag -a v0.8.0 -m "STools 0.8.0"
+git push origin v0.8.0
+```
+
+`Release` 工作流依次校验标签和说明 → 三平台检查 → 校验签名 Secret 与公钥匹配 → 准备草稿 → 在 Windows runner 使用固定 MyGo `build -upload` 生成并上传签名更新 → 校验本地产物并补齐便携附件 → 清单最后上传 → 公开为 Latest。已经公开的版本拒绝覆盖；失败时保留草稿，可重跑失败作业。测试和预发布标签会被拒绝。
+
+默认发布 Windows amd64，附件包含：
+
+- `STools-0.8.0-windows-amd64.zip`：完整便携应用，只包含 MyGo 记录的运行文件。
+- `stools-setup-0.8.0-amd64.exe`：当前用户 NSIS 安装包，安装到 `%LOCALAPPDATA%\Programs`，包含快捷方式和卸载入口。
+- `stools-0.8.0-windows-amd64.tar.gz` 与 `update-windows-amd64.json`：签名完整归档及其清单。
+- 可用时的 `stools-<旧版本>-to-0.8.0-windows-amd64.delta`：已验签的增量更新。
+- `install.ps1`、`SHA256SUMS`，以及便携 ZIP 和安装器各自的 `.sha256`。
+
+首个签名版本没有已发布的签名基线时只生成完整包；无法读取历史发布时也可能跳过增量。发布说明来自 `RELEASES.md` 对应章节。GitHub 自动生成的 Source code 是源码，安装用户应选择安装 EXE 或便携 ZIP。
+
+### 本地签名构建
+
+本地无需安装 `gh`，也无需上传即可验证。先准备与版本匹配的发布说明，设置私钥环境变量，构建和打包（下例版本为 0.8.0）：
+
+```powershell
+$previousKey = $env:MYGO_UPDATER_PRIVATE_KEY
+try {
+  $env:MYGO_UPDATER_PRIVATE_KEY = Get-Content "$env:APPDATA\mygo\update-keys\stools\mygo-update.key" -Raw
+  ./scripts/stools.ps1 signing-check
+  ./scripts/stools.ps1 build -Installer
+  ./scripts/release.ps1 package -Tag v0.8.0
+} finally {
+  $env:MYGO_UPDATER_PRIVATE_KEY = $previousKey
+}
+```
+
+应用、安装器及更新包位于 `build/releases/<版本>/windows-amd64`，发布附件位于该版本的 `assets`。`./scripts/stools.ps1 verify-updates` 可重新验签；缺私钥的普通验证构建仍可编译应用，但发布打包会拒绝缺失签名清单的产物。已有附件不覆盖。仅 Actions 发布流程使用 `-Upload`，它依赖已认证的 `gh`；本地验证不要加这个参数。
+
+所有新增构建目录均限制在 `build/releases` 下：`<版本>/windows-amd64` 为完整应用和安装器，`<版本>/assets` 为上传附件，`_work` 为隔离源码副本，`_cache` 为缓存，`_tmp` 为临时文件，`_helpers` 为测试辅助程序，`previews` 为预览图。正式打包只修改隔离副本中的资源文件，不在源码目录生成辅助程序或 MyGo 资源文件。`dev` 会自动同步原始 Go 源码、配置和资源的修改、重命名与删除，由隔离工作区中的 MyGo 热重建。命令结束后自动清理本次源码副本；`./scripts/stools.ps1 clean` 只回收带有归属标记且未被占用的遗留工作区，跳过正在运行的工作区、未标记的旧目录、缓存及发布产物。
+
+每次 Windows 构建会记录实际输出目录、完成状态和产物 SHA-256。发布脚本默认使用该版本最近一次构建的目录，所以 `./scripts/stools.ps1 build -Installer -Output build/releases/custom/0.8.0` 后，直接运行 `./scripts/release.ps1 package -Tag v0.8.0` 即可在该自定义目录的 `assets` 中生成附件；也可显式传入相同的 `-Output`。最新构建失败或未完成、产物内容变化或出现额外文件时拒绝打包。已有发布附件仍不会覆盖。

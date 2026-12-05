@@ -143,10 +143,16 @@ flowchart TD
 
 ## 验证与发布
 
+自动更新直接采用固定 MyGo 的 `plugins/updater/native`，由 `internal/app/update.go` 组装原生插件、托盘和缓存快照，`internal/desktop/update.go` 仅呈现入口与自动检查偏好。SDK 默认启动 10 秒后检查，间隔显式设为 24 小时；当前界面语言固定简体中文，更新窗口启动时固定同一语言。归档与增量的摘要使用 Ed25519 验签后安装，清单携带签名但 JSON 本身无独立签名。更新器偏好由 SDK 的 updater.json 管理；业务输入与结果不进入更新状态。主窗关闭仍退出，录制退出保护继续生效。原手工 GitHub HTTP 版本比较已移除，`internal/update` 现在仅用于发布前的签名产物校验。
+
 本地 `check` 依次检查格式、Go vet、MyGo 原生 UI 生命周期规则、测试与编译。UI 测试驱动真实按钮、输入、主题、搜索和剪贴板，并检查 1280×760 与 1100×680 下四个页面、两种主题的主要控件可见性。`preview` 输出 PNG 供人工视觉审阅。并发改动用 `race` 检查。
 
-CI 采用 Windows、Linux、macOS 矩阵，在精确 SDK 上运行检查；Windows 额外做便携打包验证。CI 文件提供自动检查，不自动创建 release。相关 Actions 版本参考官方 [checkout 发布页](https://github.com/actions/checkout/releases/tag/v7.0.1)与 [setup-go 发布页](https://github.com/actions/setup-go/releases/tag/v7.1.0)。
+CI 采用 Windows、Linux、macOS 矩阵，在精确 SDK 上运行检查；Windows 额外做便携打包验证。CI 支持分支推送、PR、手动运行和被发布工作流复用。`release.yml` 接收 v 开头标签，由 `scripts/release.ps1` 校验稳定版标签与 `mygo.json` 一致、`CHANGELOG.md` 和 `RELEASES.md` 存在唯一非空版本小节。三平台检查全部成功后在 Windows runner 使用 Go 1.27.3 与固定 MyGo 打包，包括录屏辅助程序、完整资源与许可证，生成签名归档、可用增量、清单、install.ps1、完整便携 ZIP、NSIS 安装器、SHA256SUMS 和版本说明；ZIP 仅收录 MyGo 运行文件列表，缺签名或安装器时拒绝发布。仅发布作业授予 `contents: write`；校验 CI Secret 中的私钥后使用工作流 Token 准备草稿，通过 MyGo build -upload 上传签名更新，补齐附件并最后上传清单，再公开并标记 Latest，失败保留草稿可重跑，已公开版本不覆盖。默认发布 Windows amd64 便携包与安装包，其他平台仍只做检查。相关 Actions 版本参考官方 [checkout 发布页](https://github.com/actions/checkout/releases/tag/v7.0.1)与 [setup-go 发布页](https://github.com/actions/setup-go/releases/tag/v7.1.0)。
 
-分发分为三步：先验证 `mygo build` 的本机便携产物，再接入各平台安装器和签名，最后配置带签名的自动更新。macOS 必须在 Mac 上验签与打包，Linux 要验证 GTK 3 运行环境。交叉编译成功仅说明可生成目标程序，不代表已在目标系统上完成运行验证。
+分发分为三步：先验证 `mygo build` 的本机便携产物，再接入各平台安装器和签名，签名自动更新配置已接入，首次发布后需验证真实旧版升级。macOS 必须在 Mac 上验签与打包，Linux 要验证 GTK 3 运行环境。交叉编译成功仅说明可生成目标程序，不代表已在目标系统上完成运行验证。
 
 当前保留官方模板图标；应用品牌、托盘常驻、SQLite 历史、文件工具专用页面和自动更新随产品需求演进。每项扩展都有现成接入位置，不需要预建插件市场、服务总线或远程后台。
+
+构建目录统一为仓库内 `build/releases`：版本应用在 `<版本>/windows-amd64`，发布附件在 `<版本>/assets`；源码快照、辅助程序、临时文件、预览和 Go/MyGo 缓存分别在 `_work`、`_helpers`、`_tmp`、`previews` 与 `_cache`。本地与 CI 共用 `scripts/build-paths.ps1`，输出必须经过绝对路径及 reparse-point 检查。打包在隔离源码副本运行，MyGo 临时 `.syso` 和平台资源不写回原源码目录；根部独立模块标记隔离缓存与副本，避免根模块 `./...` 遍历。环境变量仅在命令期间设置并恢复；现有旧目录保持不动。
+
+开发同步由 `cmd/stools-dev` 监督 MyGo 子进程，并通过 `internal/devsync` 将白名单源码与资源原子同步到隔离工作区；只删除已观察的源文件，不递归删除工作区生成内容，不回写原始源码。新增工作区持有独占占用锁及归属标记，正常结束或失败时清理；`clean` 仅回收已标记、未被占用的遗留工作区，不自动删除历史无标记目录、缓存与版本附件。每次 Windows 打包开始时标记构建中，成功后原子记录实际输出根和逐文件 SHA-256，失败时标记失败。发布脚本与工作流上传均通过同一构建记录解析路径，拒绝失败/不完整、内容被修改、文件数量不符的产物；自定义输出无需额外维护另一套路径。

@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate tag, version and release notes
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: ./scripts/release.ps1 validate -Tag $env:RELEASE_TAG
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [validate, checks]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: '1.27.3'
+          check-latest: false
+          cache: false
+      - name: Validate signing secret
+        shell: pwsh
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: ./scripts/stools.ps1 signing-check
+      - name: Prepare release draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $existing = gh release view $env:RELEASE_TAG --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if (-not ($existing | ConvertFrom-Json).isDraft) { throw 'This release is already published. Use a new version.' }
+          } else {
+            gh release create $env:RELEASE_TAG --verify-tag --draft --title "STools $env:RELEASE_TAG" --notes 'Building signed release assets.'
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to create release draft' }
+          }
+      - name: Package with pinned MyGo
+        shell: pwsh
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/stools.ps1 build -Installer -Upload
+          ./scripts/release.ps1 package -Tag $env:RELEASE_TAG
+      - name: Upload assets to draft and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./scripts/build-paths.ps1
+          $version = (Get-Content mygo.json -Raw | ConvertFrom-Json).version
+          $layout = Get-StoolsBuildLayout -Version $version
+          Test-StoolsBuildReceipt $layout $version
+          $notes = Join-Path $layout.Assets 'release-notes.md'
+          ./scripts/stools.ps1 verify-updates -Output $layout.Root | Out-Null
+          $assets = @(Get-ChildItem -LiteralPath $layout.Assets -File | Where-Object { $_.Name -notin @('release-notes.md','update-windows-amd64.json') } | Select-Object -ExpandProperty FullName)
+          $manifest = Join-Path $layout.Assets 'update-windows-amd64.json'
+          $existing = gh release view $env:RELEASE_TAG --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if (-not ($existing | ConvertFrom-Json).isDraft) {
+              throw 'This release is already published. Publish a new version instead.'
+            }
+            gh release edit $env:RELEASE_TAG --title "STools $version" --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to update release draft' }
+          } else {
+            gh release create $env:RELEASE_TAG --verify-tag --draft --title "STools $version" --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to create release draft' }
+          }
+          # Replacing assets is allowed only while this release is a draft.
+          gh release upload $env:RELEASE_TAG @assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Asset upload failed; release remains a draft' }
+          gh release upload $env:RELEASE_TAG $manifest --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Manifest upload failed; release remains a draft' }
+          gh release edit $env:RELEASE_TAG --draft=false --prerelease=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to publish release draft' }

@@ -39,6 +39,7 @@ type Dependencies struct {
 	Customs         *CustomsActions
 	Recorder        *RecorderActions
 	Startup         *StartupActions
+	Updates         *UpdateActions
 }
 
 type Shell struct {
@@ -79,6 +80,7 @@ type Shell struct {
 	recording        recorderState
 	recordWorkers    sync.WaitGroup
 	startup          startupState
+	updateStatus     string
 }
 
 func New(d Dependencies) *Shell {
@@ -490,4 +492,5 @@ func (s *Shell) about(c *ui.Context, p Palette) {
 		ui.Text(c, "平台  "+runtime.GOOS+" / "+runtime.GOARCH)
 		ui.Text(c, "界面  MyGo 原生 UI").TextColor(p.Theme.TextMuted)
 	})
+	s.updatePanel(c, p)
 }
