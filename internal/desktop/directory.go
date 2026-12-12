@@ -98,6 +98,7 @@ func (s *Shell) directoryWork(stage string, fn func(context.Context, func(direct
 			}
 			a.running = false
 			done(out, err)
+			s.notifyFilesSettled()
 		})
 	}()
 }
@@ -215,6 +216,7 @@ func (s *Shell) pickDirectory(target bool) {
 		if s.closed || a.job != id {
 			return
 		}
+		defer s.notifyFilesSettled()
 		a.running = false
 		cancel()
 		if err != nil {
@@ -252,6 +254,7 @@ func (s *Shell) exportDirectory() {
 		if s.closed || a.job != id {
 			return
 		}
+		defer s.notifyFilesSettled()
 		a.running = false
 		cancel()
 		if err != nil {

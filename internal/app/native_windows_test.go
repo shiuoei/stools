@@ -247,15 +247,18 @@ func verifyNativeUpdater(t *testing.T, client *nativeClient, mainID int, exe str
 }
 
 func TestNativeCaptureWorkflow(t *testing.T) {
-	testNativeWorkflow(t, false)
+	testNativeWorkflow(t, "capture")
 }
 
 func TestNativeUpdaterWorkflow(t *testing.T) {
-	testNativeWorkflow(t, true)
+	testNativeWorkflow(t, "updater")
 }
 
-func testNativeWorkflow(t *testing.T, updaterOnly bool) {
-	t.Helper()
+func TestNativeTrayWorkflow(t *testing.T) {
+	testNativeWorkflow(t, "tray")
+}
+
+func testNativeWorkflow(t *testing.T, mode string) {
 	if os.Getenv("STOOLS_NATIVE_E2E") != "1" {
 		t.Skip("set STOOLS_NATIVE_E2E=1 with -tags e2e")
 	}
@@ -286,11 +289,11 @@ func testNativeWorkflow(t *testing.T, updaterOnly bool) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	dataDir := t.TempDir()
 	cmd.Env = append(os.Environ(), "MYGO_AUTOMATION="+socket, "APPDATA="+dataDir, "LOCALAPPDATA="+dataDir, "TMP="+dataDir)
-	if updaterOnly {
+	if mode == "updater" {
 		// Keep automation while exercising packaged updater behavior. The SDK
 		// deliberately disables updating in development mode.
 		cmd.Env = append(cmd.Env, "MYGO_ENV=production", "STOOLS_TEST_UPDATER=1")
-	} else {
+	} else if mode == "capture" {
 		cmd.Env = append(cmd.Env, "STOOLS_TEST_BROWSER=1")
 	}
 	var stderr bytes.Buffer
@@ -328,8 +331,21 @@ func testNativeWorkflow(t *testing.T, updaterOnly bool) {
 		}
 		return false
 	})
-	if updaterOnly {
+	if mode == "updater" {
 		verifyNativeUpdater(t, client, mainID, exe)
+		return
+	}
+	if mode == "tray" {
+		verifyNativeTray(t, client, mainID, exe, cmd.Env)
+		select {
+		case err := <-exit:
+			finished = true
+			if err != nil {
+				t.Fatalf("tray app exit: %v", err)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatal("tray app did not exit")
+		}
 		return
 	}
 	// All file operations below are confined to this test-created directory.
@@ -374,6 +390,12 @@ func testNativeWorkflow(t *testing.T, updaterOnly bool) {
 	client.act(browserID, "激活测试地址栏", "press", "")
 	user32Test := windows.NewLazySystemDLL("user32.dll")
 	browserRoot, _, _ := user32Test.NewProc("GetAncestor").Call(client.surface(browserID), 2)
+	var foregroundPID uint32
+	foregroundWindow := uintptr(windows.GetForegroundWindow())
+	user32Test.NewProc("GetWindowThreadProcessId").Call(foregroundWindow, uintptr(unsafe.Pointer(&foregroundPID)))
+	if foregroundPID != client.pid {
+		t.Log("Windows has not granted foreground permission to the isolated test browser")
+	}
 	waitNative(t, func() bool { return uintptr(windows.GetForegroundWindow()) == browserRoot })
 	floatRoot, _, _ := user32Test.NewProc("GetAncestor").Call(client.surface(floatID), 2)
 	style, _, _ := user32Test.NewProc("GetWindowLongW").Call(floatRoot, uintptr(^uint32(19))) // GWL_EXSTYLE=-20
@@ -665,6 +687,8 @@ func testNativeWorkflow(t *testing.T, updaterOnly bool) {
 	})
 	client.act(pinID, "关闭贴图", "press", "")
 	waitNative(t, func() bool { return len(client.windows()) == 1 })
+	client.act(mainID, "设置", "press", "")
+	client.act(mainID, "退出应用", "press", "")
 	// Close only this app's main window; hidden dispatch windows must stay alive
 	// until MyGo finishes its shutdown callbacks.
 	user32 := windows.NewLazySystemDLL("user32.dll")

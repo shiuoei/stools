@@ -40,6 +40,8 @@ type Dependencies struct {
 	Recorder        *RecorderActions
 	Startup         *StartupActions
 	Updates         *UpdateActions
+	Window          *WindowActions
+	FilesSettled    func()
 }
 
 type Shell struct {
@@ -81,6 +83,8 @@ type Shell struct {
 	recordWorkers    sync.WaitGroup
 	startup          startupState
 	updateStatus     string
+	windowSave       uint64
+	windowNotice     string
 }
 
 func New(d Dependencies) *Shell {
@@ -90,7 +94,7 @@ func New(d Dependencies) *Shell {
 	if d.Customs != nil {
 		customState.directory = d.Customs.Downloads
 	}
-	return &Shell{d: d, prefs: d.Preferences.Clone(), page: "tools", collection: "all", launchCounts: make(map[string]int), status: "就绪", settingsStatus: d.StartupNotice, capture: newCaptureState(d.Preferences.Capture), group: newDirectoryState(), ports: newPortState(d.Preferences.Ports), customs: customState, recording: newRecorderState()}
+	return &Shell{d: d, prefs: d.Preferences.Clone(), page: "tools", collection: "all", launchCounts: make(map[string]int), status: "就绪", settingsStatus: d.StartupNotice, windowNotice: d.StartupNotice, capture: newCaptureState(d.Preferences.Capture), group: newDirectoryState(), ports: newPortState(d.Preferences.Ports), customs: customState, recording: newRecorderState()}
 }
 
 func (s *Shell) Close() {
@@ -145,7 +149,12 @@ func (s *Shell) View(c *ui.Context) {
 		s.sidebar(c, p)
 		ui.Column(c).Grow(1).MinWidth(0).Padding(24).Gap(16).Children(func() {
 			ui.Row(c).Height(28).Gap(12).Children(func() {
-				ui.Text(c, s.breadcrumb()).FontSize(12).TextColor(theme.TextMuted).Grow(1)
+				if s.windowNotice == "" {
+					ui.Text(c, s.breadcrumb()).FontSize(12).TextColor(theme.TextMuted).Grow(1)
+				} else {
+					ui.Text(c, s.windowNotice).Role(ui.RoleStatus).FontSize(12).TextColor(theme.TextMuted).Grow(1).MinWidth(0).SingleLine().Tooltip(s.windowNotice)
+					ui.Button(c, "关闭提示").Height(26).OnClick(func() { s.windowNotice = "" })
+				}
 				if ui.ButtonBase(c).Label("切换深浅色").Tooltip("切换深浅色").Size(28, 28).Radius(8).Children(func() { ui.Icon(c, themeIcon).Size(17, 17) }).Clicked() {
 					next := "dark"
 					if dark {

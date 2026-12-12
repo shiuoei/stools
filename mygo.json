@@ -2,7 +2,7 @@
   "name": "STools",
   "slug": "stools",
   "identifier": "io.github.shiuoei.stools",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "icon": "resources/icon.png",
   "main": ".",
   "out": "build/releases",

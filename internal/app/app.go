@@ -67,9 +67,10 @@ func Run() error {
 	var records *recorderController
 	var startup *startupController
 	var updates *updateController
+	var lifecycle *lifecycleController
 	defer func() {
-		if updates != nil {
-			updates.workers.Wait()
+		if lifecycle != nil && lifecycle.tray != nil {
+			lifecycle.tray.workers.Wait()
 		}
 		if startup != nil {
 			startup.workers.Wait()
@@ -128,17 +129,22 @@ func Run() error {
 	}()
 	defer func() { close(saves); saveWG.Wait() }()
 	mygo.App.OnSecondInstance(func(_ []string, _ string) {
-		if win != nil {
-			win.Show()
-			win.Focus()
+		if lifecycle != nil {
+			lifecycle.showMain()
+		}
+	})
+	mygo.App.OnActivate(func(_ bool) {
+		if lifecycle != nil {
+			lifecycle.showMain()
 		}
 	})
 	mygo.App.OnWindowAllClosed(func() { mygo.App.Quit() })
 	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
-		if records != nil && (records.active || shell.RecordingNeedsAttention()) && !e.SessionEnding {
-			e.PreventDefault()
-			records.requestQuit()
+		if lifecycle != nil && !lifecycle.permitQuit(e) {
 			return
+		}
+		if lifecycle != nil && lifecycle.tray != nil {
+			lifecycle.tray.close()
 		}
 		if records != nil {
 			records.close()
@@ -162,6 +168,11 @@ func Run() error {
 			shell.Close()
 		}
 	})
+	mygo.App.OnQuitCanceled(func() {
+		if lifecycle != nil {
+			lifecycle.visibility.quitting = false
+		}
+	})
 	mygo.App.WhenReady(func() {
 		captureActions := &desktop.CaptureActions{}
 		directoryActions := &desktop.DirectoryActions{}
@@ -169,6 +180,7 @@ func Run() error {
 		recordActions := &desktop.RecorderActions{}
 		startupActions := &desktop.StartupActions{}
 		updateActions := &desktop.UpdateActions{}
+		windowActions := &desktop.WindowActions{}
 		downloadDirectory, _ := mygo.App.Path(mygo.PathDownloads)
 		customActions := &desktop.CustomsActions{Downloads: downloadDirectory}
 		shell = desktop.New(desktop.Dependencies{
@@ -181,8 +193,14 @@ func Run() error {
 			Recorder:  recordActions,
 			Startup:   startupActions,
 			Updates:   updateActions,
-			Dispatch:  func(fn func()) { win.Update(fn) },
-			OpenPath:  mygo.Shell.OpenPath,
+			Window:    windowActions,
+			FilesSettled: func() {
+				if lifecycle != nil {
+					lifecycle.filesSettled()
+				}
+			},
+			Dispatch: func(fn func()) { win.Update(fn) },
+			OpenPath: mygo.Shell.OpenPath,
 			SavePreferences: func(p settings.Preferences, done func(error)) {
 				req := saveRequest{p.Clone(), []func(error){done}}
 				// Coalesce rapid theme changes; the most recent choice is saved last.
@@ -200,19 +218,27 @@ func Run() error {
 				}
 			},
 		})
+		loginHidden := loadErr == nil && prefs.Window.CloseAction == "tray" && prefs.Window.HideOnLogin && mygo.App.WasOpenedAtLogin()
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Title: "STools", Width: 1280, Height: 800, MinWidth: 1100, MinHeight: 720,
-			StateKey: "main", Content: ui.View(shell.View),
+			StateKey: "main", Content: ui.View(shell.View), Hidden: loginHidden,
 		})
+		lifecycle = &lifecycleController{main: win, shell: shell, prefs: prefs.Window, visibility: visibilityIntent{hidden: loginHidden}}
+		*windowActions = desktop.WindowActions{
+			TrayAvailable: func() bool { return lifecycle.tray != nil && lifecycle.tray.available() },
+			Changed:       func(p settings.WindowPreferences) { lifecycle.prefs = p },
+			Quit:          lifecycle.requestQuit,
+		}
 		win.OnClosed(shell.Close)
-		updates = newUpdateController(win, logger)
+		updates = newUpdateController(win)
 		*updateActions = *updates.actions()
 		win.OnClosed(updates.close)
 		startup = &startupController{main: win}
 		*startupActions = *startup.actions()
-		records = &recorderController{main: win, needsAttention: shell.RecordingNeedsAttention, isRunning: shell.RecordingActive, requestSave: shell.RequestRecordingSave, requestStop: shell.StopRecording, togglePause: shell.ToggleRecordingPause}
+		records = &recorderController{main: win, lifecycle: lifecycle, needsAttention: shell.RecordingNeedsAttention, isRunning: shell.RecordingActive, requestSave: shell.RequestRecordingSave, requestStop: shell.StopRecording, togglePause: shell.ToggleRecordingPause}
+		lifecycle.records = records
 		*recordActions = *records.actions()
-		win.OnClose(records.beforeClose)
+		win.OnClose(lifecycle.beforeClose)
 		win.OnFocus(func() {
 			shell.RefreshStartup()
 			if shell.CustomsKeyboardActive() {
@@ -220,17 +246,33 @@ func Run() error {
 			}
 		})
 		custom = newCustomsController(win)
+		custom.lifecycle = lifecycle
 		*customActions = *custom.actions()
 		directories = newDirectoryController(win)
 		*directoryActions = *directories.actions(dataDir, logDir)
 		ports = newPortController(win)
 		*portActions = *ports.actions()
-		captures = newCaptureController(win, func() { shell.PauseCustoms(); shell.StartCapture(0*time.Second, "edit") })
+		captures = newCaptureController(win, func() {
+			if lifecycle.pendingQuit || lifecycle.visibility.quitting {
+				return
+			}
+			shell.PauseCustoms()
+			shell.StartCapture(0*time.Second, "edit")
+		})
+		captures.lifecycle = lifecycle
 		*captureActions = *captures.actions()
 		if err := captures.setHotkey(prefs.Capture.GlobalShortcut); err != nil {
 			shell.SetCaptureStatus("全局截图快捷键被占用，可在截图设置中更换；区域截图按钮仍可用")
+			if loginHidden {
+				lifecycle.showMain()
+				shell.SetWindowNotice("全局截图快捷键被占用，请在截图设置中更换；托盘区域截图仍可用。")
+			}
 		}
 		win.OnClosed(func() {
+			lifecycle.visibility.quitting = true
+			if lifecycle.tray != nil {
+				lifecycle.tray.close()
+			}
 			records.close()
 			captures.close()
 			directories.close()
@@ -238,6 +280,7 @@ func Run() error {
 			custom.close()
 			mygo.App.Quit()
 		})
+		lifecycle.tray = newTrayController(lifecycle, logger)
 	})
 	err = mygo.App.Run()
 	logger.Info("application_stop")

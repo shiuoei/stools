@@ -20,6 +20,8 @@ import (
 )
 
 type recorderController struct {
+	lifecycle                          *lifecycleController
+	restore                            func()
 	main, controls, selection          *mygo.Window
 	workers                            sync.WaitGroup
 	closed, active, shortcut, quitting bool
@@ -65,19 +67,19 @@ func (b *recorderController) end() {
 	b.stop = nil
 	if !b.closed {
 		b.main.SetContentProtection(false)
-		b.main.Show()
+		if b.restore != nil {
+			b.restore()
+			b.restore = nil
+		}
+		if b.lifecycle != nil && b.lifecycle.tray != nil {
+			b.lifecycle.tray.refresh()
+		}
 		b.maybeQuit()
 	}
 }
-func (b *recorderController) beforeClose(e *mygo.CloseEvent) {
-	if b.active || (b.needsAttention != nil && b.needsAttention()) {
-		e.PreventDefault()
-		b.requestQuit()
-	}
-}
-func (b *recorderController) requestQuit() {
-	b.quitting = true
-	b.main.Show()
+func (b *recorderController) requestQuit(resume bool) {
+	b.quitting = resume
+	b.lifecycle.showMain()
 	if b.isRunning != nil && b.isRunning() {
 		if b.requestStop != nil {
 			b.requestStop()
@@ -87,8 +89,16 @@ func (b *recorderController) requestQuit() {
 	}
 }
 func (b *recorderController) maybeQuit() {
-	if b.quitting && !b.closed && (b.needsAttention == nil || !b.needsAttention()) {
-		b.main.Close()
+	if b.quitting && !b.closed && !b.active && (b.needsAttention == nil || !b.needsAttention()) {
+		b.quitting = false
+		mygo.App.Quit()
+	}
+}
+
+func (b *recorderController) cancelQuit() {
+	b.quitting = false
+	if b.lifecycle != nil {
+		b.lifecycle.cancelPendingQuit()
 	}
 }
 func (b *recorderController) releaseTemporary() {
@@ -148,7 +158,7 @@ func (b *recorderController) begin(dark bool, stop func()) error {
 					}
 				})
 				ui.PrimaryButton(c, "停止并保存").Disabled(b.event.State == "finalizing").OnClick(stop)
-				ui.Button(c, "返回主窗口").OnClick(func() { b.main.Show(); b.main.Focus() })
+				ui.Button(c, "返回主窗口").OnClick(b.lifecycle.showMain)
 			})
 			if !b.shortcut {
 				ui.Text(c, "全局停止键被占用，请使用停止按钮").FontSize(10)
@@ -161,7 +171,7 @@ func (b *recorderController) begin(dark bool, stop func()) error {
 		if b.active {
 			e.PreventDefault()
 			stop()
-			b.main.Show()
+			b.lifecycle.showMain()
 		}
 	})
 	// The control strip is a native window but must not steal focus from the
@@ -171,8 +181,11 @@ func (b *recorderController) begin(dark bool, stop func()) error {
 		return err
 	}
 	b.main.SetContentProtection(true)
-	b.main.Hide()
+	b.restore = b.lifecycle.hideForWorkflow()
 	w.ShowInactive()
+	if b.lifecycle.tray != nil {
+		b.lifecycle.tray.refresh()
+	}
 	return nil
 }
 
@@ -224,6 +237,7 @@ func (b *recorderController) actions() *desktop.RecorderActions {
 			if b.closed {
 				return
 			}
+			b.lifecycle.showMain()
 			b.tempMu.Lock()
 			r := b.temporary
 			b.tempMu.Unlock()
@@ -267,7 +281,7 @@ func (b *recorderController) actions() *desktop.RecorderActions {
 						}
 						b.tempMu.Unlock()
 					} else {
-						b.quitting = false
+						b.cancelQuit()
 					}
 					done(path, err)
 					b.maybeQuit()
@@ -303,7 +317,11 @@ func (b *recorderController) actions() *desktop.RecorderActions {
 		},
 		Select: b.selectRegion, Begin: b.begin, End: b.end,
 		Update: func(e recorder.Event) {
+			previous := b.event.State
 			b.event = e
+			if previous != e.State && b.lifecycle.tray != nil {
+				b.lifecycle.tray.refresh()
+			}
 			if b.controls != nil {
 				b.controls.Invalidate()
 			}
@@ -363,6 +381,7 @@ func (b *recorderController) selectRegion(ctx context.Context, source recorder.S
 		return
 	}
 	d := *display
+	restore := b.lifecycle.hideForWorkflow()
 	finished := false
 	var w *mygo.Window
 	finish := func(r image.Rectangle, err error) {
@@ -375,12 +394,10 @@ func (b *recorderController) selectRegion(ctx context.Context, source recorder.S
 			w.Close()
 		}
 		if !b.closed {
-			b.main.Show()
-			b.main.Focus()
+			restore()
 			done(r, err)
 		}
 	}
-	b.main.Hide()
 	editor := desktop.NewRecordingRegionEditor(source, d.Bounds.Width, d.Bounds.Height, dark, func(r image.Rectangle) { finish(r, nil) })
 	w = mygo.NewWindow(mygo.WindowOptions{Title: "STools · 选择录制区域", Width: d.Bounds.Width, Height: d.Bounds.Height, UseContentSize: true, Transparent: true, Frameless: true, AlwaysOnTop: true, SkipTaskbar: true, DisableResize: true, DisableMinimize: true, DisableMaximize: true, BackgroundColor: "rgba(0,0,0,0)", Content: ui.View(editor.View)})
 	b.selection = w

@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('dev', 'check', 'test', 'build', 'clean', 'keygen', 'signing-check', 'verify-updates', 'doctor', 'fmt', 'preview', 'cross', 'race', 'native-smoke', 'updater-smoke', 'recorder-smoke', 'recorder-soak')]
+  [ValidateSet('dev', 'check', 'test', 'build', 'clean', 'keygen', 'signing-check', 'verify-updates', 'doctor', 'fmt', 'preview', 'cross', 'race', 'native-smoke', 'updater-smoke', 'tray-smoke', 'recorder-smoke', 'recorder-soak')]
   [string]$Command = 'dev',
   [string]$Platform = 'windows/amd64',
   [string]$Output = '',
@@ -141,7 +141,7 @@ try {
         Invoke-Go test ./internal/screen/recording/winrec -run TestNativeRecording -count=1 "-timeout=$($RecordingSeconds + 120)s" -v
       } finally { $env:STOOLS_RECORDER_SMOKE, $env:STOOLS_RECORDER_HELPER, $env:STOOLS_RECORDER_SECONDS = $savedRecorderSmoke, $savedRecorderHelper, $savedRecorderSeconds }
     }
-    { $_ -in @('native-smoke', 'updater-smoke') } {
+    { $_ -in @('native-smoke', 'updater-smoke', 'tray-smoke') } {
       $savedScreenSmoke, $savedNativeE2E = $env:STOOLS_SCREEN_SMOKE, $env:STOOLS_NATIVE_E2E
       $savedBuildSource = $env:STOOLS_BUILD_SOURCE
       $workspace = New-StoolsBuildSource
@@ -149,7 +149,9 @@ try {
         $env:STOOLS_BUILD_SOURCE = $workspace.Path
         $env:STOOLS_SCREEN_SMOKE = '1'
         $env:STOOLS_NATIVE_E2E = '1'
-        if ($Command -eq 'updater-smoke') {
+        if ($Command -eq 'tray-smoke') {
+          Invoke-Go test -tags e2e ./internal/app -run TestNativeTrayWorkflow -count=1 -timeout=120s -v
+        } elseif ($Command -eq 'updater-smoke') {
           Invoke-Go test -tags e2e ./internal/app -run TestNativeUpdaterWorkflow -count=1 -timeout=120s -v
         } else {
           Invoke-Go test ./internal/screen -run TestNativeCaptureSmoke -count=1

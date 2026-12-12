@@ -19,6 +19,7 @@ type Preferences struct {
 	Theme     string             `json:"theme"`
 	Capture   CapturePreferences `json:"capture"`
 	Ports     PortPreferences    `json:"ports"`
+	Window    WindowPreferences  `json:"window"`
 	Favorites []string           `json:"favorites,omitempty"`
 }
 
@@ -29,10 +30,13 @@ func (p Preferences) Clone() Preferences {
 }
 
 func Default() Preferences {
-	return Preferences{Version: 1, Theme: "system", Capture: DefaultCapture(), Ports: DefaultPorts()}
+	return Preferences{Version: 1, Theme: "system", Capture: DefaultCapture(), Ports: DefaultPorts(), Window: WindowPreferences{CloseAction: "tray"}}
 }
 
 func (p Preferences) Validate() error {
+	if err := p.Window.Validate(); err != nil {
+		return err
+	}
 	if err := p.Ports.Validate(); err != nil {
 		return err
 	}
@@ -69,6 +73,8 @@ func (s Store) Load() (Preferences, error) {
 	}
 	defer f.Close()
 	p := Default()
+	// Existing installations retain close-to-exit when the new field is absent.
+	p.Window.CloseAction = "exit"
 	d := json.NewDecoder(io.LimitReader(f, 64<<10))
 	if err := d.Decode(&p); err != nil {
 		return Default(), fmt.Errorf("读取设置失败：%w", err)

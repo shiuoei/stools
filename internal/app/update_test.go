@@ -2,8 +2,8 @@ package app
 
 import (
 	"bytes"
+	"github.com/shiuoei/stools/resources"
 	"image/png"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -13,7 +13,7 @@ func TestNativeUpdaterScheduleAndTrayIcon(t *testing.T) {
 	if opts.Interval != 24*time.Hour || opts.DisableAutomaticChecks || opts.Language != "zh-CN" {
 		t.Fatal("unexpected native updater options")
 	}
-	icon, err := updateTrayIcon(filepath.Join("..", "..", "resources", "icon.png"))
+	icon, err := trayIcon(resources.Icon)
 	if err != nil {
 		t.Fatal(err)
 	}

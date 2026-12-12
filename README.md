@@ -2,6 +2,8 @@
 
 使用 **Go 1.27.3 + MyGo v0.10.0 原生 UI** 的本地桌面工具箱，包含 JSON 格式化、截图与标注、文件分组、端口检测、报关单下载、明暗主题、异步任务、设置和日志。
 
+系统托盘提供打开主窗、区域截图、录屏入口、设置、检查更新与退出。新安装点击 × 默认隐藏到托盘，旧设置保留关闭即退出；可在设置中切换。隐藏后任务继续，真正退出时保留录像保存保护。左键托盘或再次启动可唤回窗口，右键选择“退出 STools”结束程序。详见 [托盘与后台运行](docs/tray.md)。
+
 「文本与数据 → JSON 格式化」支持格式化、压缩、独立校验、JSON 字符串转义和单层反转义。可选 2/4 空格或 Tab 缩进，以及递归键排序；默认保留字段顺序，排序保留重复键，所有转换保留数字精度。错误提示行、Unicode 字符列和字节位置；支持粘贴、空输入示例、结果复制和回填输入，以及行数/容量显示。Ctrl/Cmd+Enter 格式化。输入最多 1 MiB，格式化/压缩最多 256 层嵌套，缩进结果预估超过 16 MiB 时拒绝；内容只在内存中处理，不自动保存。
 
 「文档与办公 → 报关单下载」支持 XLSX/CSV 文本编号导入、手动确认和 Windows 浏览器辅助、本地 PDF 只读核验、不抢焦点的进度窗、暂停/重试、显式快照恢复和 CSV 导出。认证由用户完成，真实账号/UKey 环境请先试一条。见 [使用说明](docs/customs-download.md)。
@@ -44,11 +46,12 @@ go1.27.3 download
 .\scripts\stools.ps1 preview     # 导出工具页面的明暗主题 PNG
 .\scripts\stools.ps1 native-smoke # Windows GDI 与打包应用的原生窗口验证
 .\scripts\stools.ps1 updater-smoke # 独立原生更新窗口、错误签名拒绝与程序不变验证
+.\scripts\stools.ps1 tray-smoke # Windows 托盘、图标重建、隐藏恢复、菜单与退出验证
 .\scripts\stools.ps1 recorder-smoke # 仅录制合成窗口，并验证 H.264/AAC 与独立进程
 .\scripts\stools.ps1 recorder-soak -RecordingSeconds 120 # 延长受控录制并完整解码生成音视频
 .\scripts\stools.ps1 build       # Windows 便携构建，跳过安装器
 .\scripts\stools.ps1 build -Installer # 同时生成 Windows 安装器
-.\scripts\stools.ps1 build -Output build/releases/0.7.0 # 原目录被占用时输出到独立目录
+.\scripts\stools.ps1 build -Output build/releases/0.8.0 # 原目录被占用时输出到独立目录
 .\scripts\stools.ps1 cross -Platform linux/amd64
 .\scripts\stools.ps1 cross -Platform darwin/arm64
 ```
@@ -112,11 +115,11 @@ resources/icon.png          官方模板应用图标，发布前换为产品图�
 
 `mygo build` 生成图标、版本信息和平台清单；普通 `go build` 用于编译验证。`build` 命令生成 `build/releases/<版本>/windows-amd64/` 下的便携产物。需要安装器时运行 `scripts/stools.ps1 build -Installer`，MyGo 会获取 NSIS；可用 `-Output` 指定 `build/releases` 内的独立输出目录，目录外路径及链接跳转会被拒绝。便携分发需带齐主程序、`bin` 辅助程序和其他资源，解压后运行 `STools.exe`；偏好仍使用标准用户数据目录。macOS 签名和 dmg 在 Mac 上完成。Linux 原生 UI 运行依赖 GTK 3。
 
-当前为 **0.7.0**。截图默认仅保留当前会话，保存、复制、OCR 与图床上传由用户主动触发。OCR 需本地 Tesseract，图床需兼容服务。macOS 截屏短暂使用临时 PNG，读取后删除。自动更新已配置 GitHub 发布源和项目公钥，发布私钥仅由仓库外备份与 CI Secret 提供。
+当前为 **0.8.0**。截图默认仅保留当前会话，保存、复制、OCR 与图床上传由用户主动触发。OCR 需本地 Tesseract，图床需兼容服务。macOS 截屏短暂使用临时 PNG，读取后删除。自动更新已配置 GitHub 发布源和项目公钥，发布私钥仅由仓库外备份与 CI Secret 提供。
 
 ## 发布与签名自动更新
 
-桌面版使用固定 MyGo v0.10.0 的 `plugins/updater/native` 原生更新窗口，无 WebView。启用自动检查时，启动 10 秒后检查，之后每 24 小时检查；关于页及托盘可手动打开更新窗口。窗口提供说明、安装、跳过和稍后提醒，使用内置 Ed25519 公钥验证归档或增量后安装，再提供重启。自动下载由用户在原生更新窗口中选择，默认不自动安装。当前应用界面和更新窗口均为简体中文，更新窗口语言在启动时固定。关闭主窗口仍退出应用。
+桌面版使用固定 MyGo v0.10.0 的 `plugins/updater/native` 原生更新窗口，无 WebView。启用自动检查时，启动 10 秒后检查，之后每 24 小时检查；关于页及托盘可手动打开更新窗口。窗口提供说明、安装、跳过和稍后提醒，使用内置 Ed25519 公钥验证归档或增量后安装，再提供重启。自动下载由用户在原生更新窗口中选择，默认不自动安装。当前应用界面和更新窗口均为简体中文，更新窗口语言在启动时固定。关闭主窗口按窗口偏好隐藏或退出；更新重启受到文件和录像保护拦截时，完成保护事项后请回更新窗口再次点击重启。
 
 开发版不自动联网更新，手动入口会由原生窗口说明不可用原因；安装位置不可写时也不会自动更新。尚未包含签名更新器的旧版本，需要先手动安装一次新版，之后才能自动升级。
 

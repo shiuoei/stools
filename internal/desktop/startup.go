@@ -80,11 +80,11 @@ func (s *Shell) beginStartup(changing bool) (context.Context, func(bool, error))
 }
 
 func (s *Shell) startupSettings(c *ui.Context, p Palette) {
-	panel(c, p).Children(func() {
+	panel(c, p).Padding(16).Gap(10).Children(func() {
 		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Gap(6).Children(func() {
 				ui.Text(c, "开机自启").FontSize(16).Bold()
-				ui.Text(c, "登录系统后自动打开 STools 主窗口。").TextColor(p.Theme.TextMuted)
+				ui.Text(c, "登录系统时启动 STools，可选择后台运行。").FontSize(13).TextColor(p.Theme.TextMuted)
 			})
 			ui.Switch(c, &s.startup.enabled).Label("启用开机自启").Disabled(!s.startupAvailable() || !s.startup.loaded || s.startup.busy).
 				OnClick(func() { s.setStartup(s.startup.enabled) })
@@ -100,5 +100,6 @@ func (s *Shell) startupSettings(c *ui.Context, p Palette) {
 			ui.Text(c, status).Role(ui.RoleStatus).FontSize(12).TextColor(p.Theme.TextMuted).Grow(1)
 			ui.Button(c, "刷新启动状态").Disabled(!s.startupAvailable() || s.startup.busy).OnClick(s.RefreshStartup)
 		})
+		s.windowSettings(c, p)
 	})
 }

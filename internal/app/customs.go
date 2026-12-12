@@ -16,6 +16,8 @@ import (
 )
 
 type customsController struct {
+	lifecycle                 *lifecycleController
+	restore                   func()
 	main, float               *mygo.Window
 	ctx                       context.Context
 	cancel                    context.CancelFunc
@@ -51,7 +53,10 @@ func (b *customsController) end() {
 	}
 	b.command = nil
 	if !b.closed && b.main != nil {
-		b.main.Show()
+		if b.restore != nil {
+			b.restore()
+			b.restore = nil
+		}
 	}
 }
 func (b *customsController) close() {
@@ -72,8 +77,7 @@ func (b *customsController) begin(keyboard bool, v desktop.CustomsFloat, command
 	floatCommand := func(action string) {
 		if action == "show" {
 			command(string(customs.Pause))
-			b.main.Show()
-			b.main.Focus()
+			b.lifecycle.showMain()
 		} else {
 			command(action)
 		}
@@ -87,8 +91,7 @@ func (b *customsController) begin(keyboard bool, v desktop.CustomsFloat, command
 	float.OnClose(func(e *mygo.CloseEvent) {
 		if !b.closing && !b.closed {
 			command(string(customs.Pause))
-			b.main.Show()
-			b.main.Focus()
+			b.lifecycle.showMain()
 		}
 	})
 	float.OnClosed(func() {
@@ -105,7 +108,7 @@ func (b *customsController) begin(keyboard bool, v desktop.CustomsFloat, command
 	}
 	float.ShowInactive()
 	if keyboard {
-		b.main.Hide()
+		b.restore = b.lifecycle.hideForWorkflow()
 	}
 	return nil
 }

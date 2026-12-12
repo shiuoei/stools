@@ -57,7 +57,7 @@ func (b *recorderController) recoverRecording(ctx context.Context, progress func
 		b.main.Update(func() {
 			if !b.closed {
 				if err != nil || result.Path == "" {
-					b.quitting = false
+					b.cancelQuit()
 				}
 				done(result, err)
 				b.maybeQuit()

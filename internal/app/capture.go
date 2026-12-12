@@ -19,6 +19,7 @@ import (
 
 // captureController owns OS windows and workers; its fields are main-thread only.
 type captureController struct {
+	lifecycle         *lifecycleController
 	main              *mygo.Window
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -104,10 +105,14 @@ func (b *captureController) selectRegionFlow(ctx context.Context, delay time.Dur
 		done(nil, errors.New("已有截图选区正在打开"))
 		return
 	}
+	if b.lifecycle.records.selection != nil || b.lifecycle.records.active {
+		done(nil, errors.New("请先完成录屏选区或停止录制"))
+		return
+	}
 	display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	r := display.Bounds
 	target := screen.Target{ID: display.ID, Bounds: image.Rect(r.X, r.Y, r.X+r.Width, r.Y+r.Height)}
-	b.main.Hide()
+	restore := b.lifecycle.hideForWorkflow()
 	selectionCtx := ctx
 	b.work(ctx, func(ctx context.Context) {
 		timer := time.NewTimer(max(delay, 180*time.Millisecond))
@@ -125,20 +130,19 @@ func (b *captureController) selectRegionFlow(ctx context.Context, delay time.Dur
 				return
 			}
 			if err != nil || selectionCtx.Err() != nil {
-				b.main.Show()
-				b.main.Focus()
+				restore()
 				if err == nil {
 					err = selectionCtx.Err()
 				}
 				done(nil, err)
 				return
 			}
-			b.openSelection(selectionCtx, img, display, prefs, done)
+			b.openSelection(selectionCtx, img, display, prefs, restore, done)
 		})
 	})
 }
 
-func (b *captureController) openSelection(ctx context.Context, img image.Image, display mygo.Display, prefs *settings.Preferences, done func(*capture.Document, error)) {
+func (b *captureController) openSelection(ctx context.Context, img image.Image, display mygo.Display, prefs *settings.Preferences, restore func(), done func(*capture.Document, error)) {
 	bitmap := ui.NewBitmap(img)
 	var start, end ui.Point
 	dragging, finished, accepting := false, false, false
@@ -160,8 +164,7 @@ func (b *captureController) openSelection(ctx context.Context, img image.Image, 
 			win.Close()
 		}
 		if !b.closed {
-			b.main.Show()
-			b.main.Focus()
+			restore()
 			done(doc, err)
 		}
 	}
