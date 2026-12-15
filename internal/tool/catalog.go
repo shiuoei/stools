@@ -13,6 +13,11 @@ const GroupToolID = "files.group"
 const PortsToolID = "network.ports"
 const CustomsToolID = "customs.download"
 const RecorderToolID = "screen.record"
+const CutoutToolID = "image.cutout"
+
+func CutoutEntry() Entry {
+	return Entry{Info: Info{ID: CutoutToolID, Name: "图片去背景", Description: "在本机提取主体，复制或保存透明 PNG。", Category: "图像与屏幕"}, Keywords: "抠图 去背景 透明底 换底色 cutout remove background", QuickOrder: 7}
+}
 
 func CanonicalID(id string) string {
 	switch id {

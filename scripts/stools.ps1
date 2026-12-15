@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('dev', 'check', 'test', 'build', 'clean', 'keygen', 'signing-check', 'verify-updates', 'doctor', 'fmt', 'preview', 'cross', 'race', 'native-smoke', 'updater-smoke', 'tray-smoke', 'recorder-smoke', 'recorder-soak')]
+  [ValidateSet('dev', 'check', 'test', 'build', 'clean', 'keygen', 'signing-check', 'verify-updates', 'doctor', 'fmt', 'preview', 'cross', 'race', 'native-smoke', 'updater-smoke', 'tray-smoke', 'recorder-smoke', 'recorder-soak', 'cutout-benchmark', 'cutout-prepare', 'cutout-dev', 'cutout-smoke')]
   [string]$Command = 'dev',
   [string]$Platform = 'windows/amd64',
   [string]$Output = '',
@@ -40,6 +40,7 @@ $versionOutput = $layout.Root
 $savedPath, $savedToolchain, $savedCgo = $env:PATH, $env:GOTOOLCHAIN, $env:CGO_ENABLED
 $savedGoos, $savedGoarch = $env:GOOS, $env:GOARCH
 $savedGoroot = $env:GOROOT
+$savedCutoutDir = $env:STOOLS_CUTOUT_DIR
 $buildEnvironment = Enter-StoolsBuildEnvironment
 Push-Location -LiteralPath $projectRoot
 try {
@@ -58,7 +59,13 @@ try {
   $actual = (& $script:GoBinary env GOVERSION).Trim()
   if ($actual -ne 'go1.27.3') { throw "Expected go1.27.3, found $actual" }
   switch ($Command) {
-    'dev' {
+    'cutout-benchmark' { . (Join-Path $PSScriptRoot 'cutout-benchmark.ps1') -Mode benchmark }
+    'cutout-prepare' { . (Join-Path $PSScriptRoot 'cutout-benchmark.ps1') -Mode prepare }
+    { $_ -in @('dev', 'cutout-dev') } {
+      if ($Command -eq 'cutout-dev') {
+        . (Join-Path $PSScriptRoot 'cutout-benchmark.ps1') -Mode prepare
+      }
+      $env:STOOLS_CUTOUT_DIR = Resolve-StoolsBuildPath (Join-Path $script:StoolsReleaseRoot '_helpers/cutout-u2netp')
       $workspace = New-StoolsBuildSource
       try {
         Build-Recorder 'windows/amd64' $workspace.Path
@@ -141,7 +148,7 @@ try {
         Invoke-Go test ./internal/screen/recording/winrec -run TestNativeRecording -count=1 "-timeout=$($RecordingSeconds + 120)s" -v
       } finally { $env:STOOLS_RECORDER_SMOKE, $env:STOOLS_RECORDER_HELPER, $env:STOOLS_RECORDER_SECONDS = $savedRecorderSmoke, $savedRecorderHelper, $savedRecorderSeconds }
     }
-    { $_ -in @('native-smoke', 'updater-smoke', 'tray-smoke') } {
+    { $_ -in @('native-smoke', 'updater-smoke', 'tray-smoke', 'cutout-smoke') } {
       $savedScreenSmoke, $savedNativeE2E = $env:STOOLS_SCREEN_SMOKE, $env:STOOLS_NATIVE_E2E
       $savedBuildSource = $env:STOOLS_BUILD_SOURCE
       $workspace = New-StoolsBuildSource
@@ -149,7 +156,9 @@ try {
         $env:STOOLS_BUILD_SOURCE = $workspace.Path
         $env:STOOLS_SCREEN_SMOKE = '1'
         $env:STOOLS_NATIVE_E2E = '1'
-        if ($Command -eq 'tray-smoke') {
+        if ($Command -eq 'cutout-smoke') {
+          Invoke-Go test -tags e2e ./internal/app -run TestNativeCutoutWorkflow -count=1 -timeout=120s -v
+        } elseif ($Command -eq 'tray-smoke') {
           Invoke-Go test -tags e2e ./internal/app -run TestNativeTrayWorkflow -count=1 -timeout=120s -v
         } elseif ($Command -eq 'updater-smoke') {
           Invoke-Go test -tags e2e ./internal/app -run TestNativeUpdaterWorkflow -count=1 -timeout=120s -v
@@ -165,6 +174,7 @@ try {
     }
   }
 } finally {
+  $env:STOOLS_CUTOUT_DIR = $savedCutoutDir
   $env:PATH, $env:GOTOOLCHAIN, $env:CGO_ENABLED = $savedPath, $savedToolchain, $savedCgo
   $env:GOOS, $env:GOARCH = $savedGoos, $savedGoarch
   $env:GOROOT = $savedGoroot

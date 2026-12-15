@@ -392,6 +392,7 @@ func (s *Shell) setCaptureDocument(doc *capture.Document) {
 	a.moveIndex = -1
 	a.rendering = false
 	a.dataURL = ""
+	s.leaveCutout()
 	s.page = "capture"
 	s.requestCaptureRender()
 }
@@ -457,6 +458,7 @@ func (s *Shell) StartCapture(delay time.Duration, mode string) {
 		})
 		return
 	}
+	s.leaveCutout()
 	s.page = "capture"
 	s.d.Capture.Select(ctx, delay, func(doc *capture.Document, err error) {
 		if s.closed || a.operation != id {

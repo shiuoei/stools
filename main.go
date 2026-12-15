@@ -5,10 +5,12 @@ import (
 	"os"
 
 	"github.com/shiuoei/stools/internal/app"
+	"github.com/shiuoei/stools/internal/cutoutproc"
 	"github.com/shiuoei/stools/internal/fileops"
 )
 
 func main() {
+	cutoutproc.HandleWorker()
 	if len(os.Args) == 2 && os.Args[1] == fileops.RecycleHelperFlag {
 		if err := app.RunRecycleHelper(); err != nil {
 			os.Exit(1)

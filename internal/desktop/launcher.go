@@ -20,6 +20,7 @@ func (s *Shell) categories() []string {
 }
 
 func (s *Shell) showCollection(id string) {
+	s.leaveCutout()
 	s.closeRecordingPreview()
 	s.PauseCustoms()
 	if s.page == "ports" {
@@ -50,6 +51,8 @@ func (s *Shell) breadcrumb() string {
 		}
 	case "capture", "capture-settings":
 		return "工具中心  /  图像与屏幕  /  截图与标注"
+	case "cutout":
+		return "工具中心  /  图像与屏幕  /  图片去背景"
 	case "directory":
 		return "工具中心  /  文件与目录  /  文件分组"
 	case "ports":
@@ -242,6 +245,8 @@ func (s *Shell) canLaunch(id string) bool {
 		return false
 	}
 	switch id {
+	case tool.CutoutToolID:
+		return s.d.Cutout != nil
 	case tool.CaptureToolID, tool.GroupToolID, tool.PortsToolID, tool.CustomsToolID, tool.RecorderToolID:
 		return true
 	default:
@@ -257,11 +262,14 @@ func (s *Shell) launch(id string) {
 		return
 	}
 	s.launchCounts[id]++
+	s.leaveCutout()
 	s.PauseCustoms()
 	if s.page == "ports" {
 		s.leavePorts()
 	}
 	switch id {
+	case tool.CutoutToolID:
+		s.page = "cutout"
 	case tool.CaptureToolID:
 		if s.recording.running {
 			s.launcherStatus = "请先停止录制，再使用截图选区"
@@ -328,7 +336,7 @@ func entryIcon(e tool.Entry) *ui.SVG {
 		return documentIcon
 	case tool.PortsToolID:
 		return networkIcon
-	case tool.CaptureToolID, tool.RecorderToolID:
+	case tool.CaptureToolID, tool.RecorderToolID, tool.CutoutToolID:
 		return captureIcon
 	case tool.GroupToolID:
 		return folderIcon

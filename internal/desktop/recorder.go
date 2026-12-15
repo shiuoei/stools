@@ -239,6 +239,7 @@ func (s *Shell) startRecording() {
 					a.status = "已取消录制"
 				}
 				if a.pending {
+					s.leaveCutout()
 					s.page = "recorder"
 				}
 				if actions.End != nil {
@@ -355,6 +356,7 @@ func (s *Shell) RequestRecordingSave() {
 	if s.recording.saving || s.recording.discarding {
 		return
 	}
+	s.leaveCutout()
 	s.page = "recorder"
 	if s.recording.pending {
 		s.saveRecording()
@@ -725,6 +727,7 @@ func (s *Shell) recoverRecording() {
 			a.event = e
 			a.pending = true
 			a.status = "恢复核验完成，请选择保存位置"
+			s.leaveCutout()
 			s.page = "recorder"
 		}
 		if s.d.Recorder.End != nil {

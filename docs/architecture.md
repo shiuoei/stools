@@ -41,6 +41,8 @@ flowchart TD
 
 截图有两个原生呈现入口：全局热键/区域截图在透明选区窗口内直接快捷编辑，图片导入在主窗口完整编辑。两者复用文档、手势、快照渲染与导出流程，保持窗口状态和画布句柄独立。选区工具栏按当前屏幕边界布局；窗口关闭时取消任务并使回调失效，结束后恢复主窗口。快捷编辑只保留裁定区域的像素，不持有完整桌面截图。
 
+[图片去背景](image-cutout-benchmark.md) 在 Windows amd64 常规开发和打包版本中通过 `image.cutout` 启动。图片与掩码处理在 `internal/tool/cutout`，`internal/app` 组装文件、剪贴板和组件安装。`internal/cutoutpack` 管理固定摘要的运行库和模型，使用目录锁、可校验的分段下载和安装前自检，保留可回退的安装副本。选择记录仅影响验证顺序。移除只操作已知文件，保留陌生或变化的内容。`internal/cutoutproc` 启动同一 EXE 的单图推理子进程，在初始化 MyGo 前处理管道协议。子进程重新校验文件并持有只读句柄，只加载指定版本的 DLL。打包版忽略开发组件目录。早期选型及扩展设想见[设计方案](image-cutout-design.md)。
+
 「屏幕录制」为单一 `screen.record` 入口，参数与有界协议在 `internal/tool/recorder`，进程监督和 Windows 引擎在 `internal/screen/recording`，独立入口为 `cmd/stools-recorder`，`internal/app/recorder.go` 组装选区、控制条和热键。主程序及辅助程序共用 Go 1.27.3，保持 `CGO_ENABLED=0`；主线程拥有界面状态，后台合并事件通过 `Window.Update` 回传并检查窗口与任务身份。区域在 GPU 裁剪后才读回，文件写入来自用户明确确认的录制操作；开始时直接录制到私有会话临时目录，停止并完成封装及解码核验后才弹出保存窗口；导出在目标目录用临时文件及保留目录句柄执行不覆盖提交，取消保存保留本次录像并阻止下一次录制，保存或确认放弃后只清理身份未变化的已记录文件。录制不使用文本任务的 30 秒超时，关闭主窗时先请求收尾；其他 UI 和热键只取消任务，不在主线程等待编码。开发与 MyGo 打包脚本生成并携带平台辅助程序。详见 [录屏方案与实际边界](screen-recorder-reimplementation.md) 和 [使用说明](screen-recording.md)。
 
 「文件分组」是单一启动目录项，业务在 `internal/tool/directory`，平台文件操作在 `internal/fileops`，由 `internal/app/directory.go` 组装原生适配。领域计划不可变，使用单独的强类型后台会话、取消和合并进度，不复用文本工具的 30 秒执行协议。清单导出与清空是工作区内辅助操作。Windows 回收站复用固定 MyGo 的系统实现，但放在独立无窗口辅助进程的主线程中，避免阻塞可见窗口；该进程不初始化常规设置、日志或单实例锁。

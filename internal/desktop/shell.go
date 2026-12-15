@@ -34,6 +34,7 @@ type Dependencies struct {
 	Version         string
 	StartupNotice   string
 	Capture         *CaptureActions
+	Cutout          *CutoutActions
 	Directory       *DirectoryActions
 	Ports           *PortActions
 	Customs         *CustomsActions
@@ -63,6 +64,8 @@ type Shell struct {
 	settingsStatus   string
 	dark             bool
 	capture          captureState
+	cutout           cutoutState
+	cutoutWorkers    sync.WaitGroup
 	captureClosed    func()
 	collection       string
 	launchCounts     map[string]int
@@ -98,6 +101,7 @@ func New(d Dependencies) *Shell {
 }
 
 func (s *Shell) Close() {
+	s.leaveCutout()
 	if s.startup.cancel != nil {
 		s.startup.cancel()
 	}
@@ -175,6 +179,8 @@ func (s *Shell) View(c *ui.Context) {
 					s.about(c, p)
 				case "capture":
 					s.capturePage(c, p)
+				case "cutout":
+					s.cutoutPage(c, p)
 				case "capture-settings":
 					s.captureSettings(c, p)
 				case "directory":
@@ -190,7 +196,7 @@ func (s *Shell) View(c *ui.Context) {
 			ui.Row(c).Gap(12).Children(func() {
 				ui.Text(c, "STools  ·  顺手的工具，就在这里").FontSize(11).TextColor(theme.TextMuted).Grow(1)
 				if s.recording.running {
-					ui.Button(c, "返回正在录制").OnClick(func() { s.page = "recorder" })
+					ui.Button(c, "返回正在录制").OnClick(func() { s.leaveCutout(); s.page = "recorder" })
 				} else if s.launcherStatus != "" {
 					ui.Text(c, s.launcherStatus).Role(ui.RoleStatus).FontSize(11).TextColor(theme.TextMuted).SingleLine()
 				} else {
@@ -249,6 +255,7 @@ func (s *Shell) nav(c *ui.Context, p Palette, page, label string, glyph *ui.SVG,
 	}
 	b.Children(func() { ui.Icon(c, glyph).Size(18, 18); ui.Text(c, label) })
 	b.OnClick(func() {
+		s.leaveCutout()
 		s.closeRecordingPreview()
 		s.PauseCustoms()
 		if s.page == "ports" {

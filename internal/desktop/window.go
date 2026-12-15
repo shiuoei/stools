@@ -64,6 +64,7 @@ func (s *Shell) OpenSettings() {
 	if s.closed {
 		return
 	}
+	s.leaveCutout()
 	s.closeRecordingPreview()
 	s.PauseCustoms()
 	if s.page == "ports" {

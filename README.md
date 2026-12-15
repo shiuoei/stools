@@ -20,6 +20,8 @@
 
 开发版新增「图像与屏幕 → 屏幕录制」：Windows amd64 使用独立 Go 进程录制全屏、窗口或单屏区域，支持区域精调、声音设备选择和双路音量、5 秒电平检测、30/60 fps、三档画质、基础演示效果、倒计时、暂停/继续、MP4 核验和回放。开始即录制，停止后再保存；保存有进度并可取消，原录像保留且不覆盖已有文件。默认启用可选分片 MP4，异常结束后可手动选择文件、提取完整片段并完整解码核验；原文件不改动，末尾片段及断电未落盘内容不保证恢复。Ctrl+Shift+F9 暂停/继续，Ctrl+Shift+F10 停止。更多演示样式与其他平台仍在后续阶段。详见 [录屏使用说明](docs/screen-recording.md) 和 [完整方案与交付边界](docs/screen-recorder-reimplementation.md)。
 
+Windows x64 的「图像与屏幕 → 图片去背景」可直接从工具中心打开。选择、拖入或粘贴单张图片，点「去背景」后可选择独立主体、收紧边缘、联动缩放，并换成透明、白色或自定义底色。结果可复制或另存 PNG，纯色底还可保存 JPEG。首次处理优先使用本机已有组件或 EXE 旁的 `cutout-u2netp.zip`，缺少时可选择在线下载或导入离线包。「组件管理」支持预装、断点续传、校验、修复、回退和移除。图片只在本机处理。详见[使用说明与模型实测](docs/image-cutout-benchmark.md)。
+
 ## 开发
 
 克隆仓库并安装固定的 Go SDK（先准备可运行的 Go 和 Git）：
@@ -51,7 +53,7 @@ go1.27.3 download
 .\scripts\stools.ps1 recorder-soak -RecordingSeconds 120 # 延长受控录制并完整解码生成音视频
 .\scripts\stools.ps1 build       # Windows 便携构建，跳过安装器
 .\scripts\stools.ps1 build -Installer # 同时生成 Windows 安装器
-.\scripts\stools.ps1 build -Output build/releases/0.8.0 # 原目录被占用时输出到独立目录
+.\scripts\stools.ps1 build -Output build/releases/0.9.0 # 原目录被占用时输出到独立目录
 .\scripts\stools.ps1 cross -Platform linux/amd64
 .\scripts\stools.ps1 cross -Platform darwin/arm64
 ```
@@ -115,7 +117,7 @@ resources/icon.png          官方模板应用图标，发布前换为产品图�
 
 `mygo build` 生成图标、版本信息和平台清单；普通 `go build` 用于编译验证。`build` 命令生成 `build/releases/<版本>/windows-amd64/` 下的便携产物。需要安装器时运行 `scripts/stools.ps1 build -Installer`，MyGo 会获取 NSIS；可用 `-Output` 指定 `build/releases` 内的独立输出目录，目录外路径及链接跳转会被拒绝。便携分发需带齐主程序、`bin` 辅助程序和其他资源，解压后运行 `STools.exe`；偏好仍使用标准用户数据目录。macOS 签名和 dmg 在 Mac 上完成。Linux 原生 UI 运行依赖 GTK 3。
 
-当前为 **0.8.0**。截图默认仅保留当前会话，保存、复制、OCR 与图床上传由用户主动触发。OCR 需本地 Tesseract，图床需兼容服务。macOS 截屏短暂使用临时 PNG，读取后删除。自动更新已配置 GitHub 发布源和项目公钥，发布私钥仅由仓库外备份与 CI Secret 提供。
+当前为 **0.9.0**。截图默认仅保留当前会话，保存、复制、OCR 与图床上传由用户主动触发。OCR 需本地 Tesseract，图床需兼容服务。macOS 截屏短暂使用临时 PNG，读取后删除。自动更新已配置 GitHub 发布源和项目公钥，发布私钥仅由仓库外备份与 CI Secret 提供。
 
 ## 发布与签名自动更新
 
@@ -135,28 +137,28 @@ GitHub 仓库一次性设置：Settings → Secrets and variables → Actions �
 
 ### 标签自动发布
 
-发布前同步修改 `mygo.json` 的版本，并在 `CHANGELOG.md` 和 `RELEASES.md` 添加非空的对应版本章节。以下以 0.8.0 为例，将本次代码及工作流提交并推送后：
+发布前同步修改 `mygo.json` 的版本，并在 `CHANGELOG.md` 和 `RELEASES.md` 添加非空的对应版本章节。以下以 0.9.0 为例，将本次代码及工作流提交并推送后：
 
 ```powershell
-git tag -a v0.8.0 -m "STools 0.8.0"
-git push origin v0.8.0
+git tag -a v0.9.0 -m "STools 0.9.0"
+git push origin v0.9.0
 ```
 
 `Release` 工作流依次校验标签和说明 → 三平台检查 → 校验签名 Secret 与公钥匹配 → 准备草稿 → 在 Windows runner 使用固定 MyGo `build -upload` 生成并上传签名更新 → 校验本地产物并补齐便携附件 → 清单最后上传 → 公开为 Latest。已经公开的版本拒绝覆盖；失败时保留草稿，可重跑失败作业。测试和预发布标签会被拒绝。
 
 默认发布 Windows amd64，附件包含：
 
-- `STools-0.8.0-windows-amd64.zip`：完整便携应用，只包含 MyGo 记录的运行文件。
-- `stools-setup-0.8.0-amd64.exe`：当前用户 NSIS 安装包，安装到 `%LOCALAPPDATA%\Programs`，包含快捷方式和卸载入口。
-- `stools-0.8.0-windows-amd64.tar.gz` 与 `update-windows-amd64.json`：签名完整归档及其清单。
-- 可用时的 `stools-<旧版本>-to-0.8.0-windows-amd64.delta`：已验签的增量更新。
+- `STools-0.9.0-windows-amd64.zip`：完整便携应用，只包含 MyGo 记录的运行文件。
+- `stools-setup-0.9.0-amd64.exe`：当前用户 NSIS 安装包，安装到 `%LOCALAPPDATA%\Programs`，包含快捷方式和卸载入口。
+- `stools-0.9.0-windows-amd64.tar.gz` 与 `update-windows-amd64.json`：签名完整归档及其清单。
+- 可用时的 `stools-<旧版本>-to-0.9.0-windows-amd64.delta`：已验签的增量更新。
 - `install.ps1`、`SHA256SUMS`，以及便携 ZIP 和安装器各自的 `.sha256`。
 
 首个签名版本没有已发布的签名基线时只生成完整包；无法读取历史发布时也可能跳过增量。发布说明来自 `RELEASES.md` 对应章节。GitHub 自动生成的 Source code 是源码，安装用户应选择安装 EXE 或便携 ZIP。
 
 ### 本地签名构建
 
-本地无需安装 `gh`，也无需上传即可验证。先准备与版本匹配的发布说明，设置私钥环境变量，构建和打包（下例版本为 0.8.0）：
+本地无需安装 `gh`，也无需上传即可验证。先准备与版本匹配的发布说明，设置私钥环境变量，构建和打包（下例版本为 0.9.0）：
 
 ```powershell
 $previousKey = $env:MYGO_UPDATER_PRIVATE_KEY
@@ -164,7 +166,7 @@ try {
   $env:MYGO_UPDATER_PRIVATE_KEY = Get-Content "$env:APPDATA\mygo\update-keys\stools\mygo-update.key" -Raw
   ./scripts/stools.ps1 signing-check
   ./scripts/stools.ps1 build -Installer
-  ./scripts/release.ps1 package -Tag v0.8.0
+  ./scripts/release.ps1 package -Tag v0.9.0
 } finally {
   $env:MYGO_UPDATER_PRIVATE_KEY = $previousKey
 }
@@ -174,4 +176,4 @@ try {
 
 所有新增构建目录均限制在 `build/releases` 下：`<版本>/windows-amd64` 为完整应用和安装器，`<版本>/assets` 为上传附件，`_work` 为隔离源码副本，`_cache` 为缓存，`_tmp` 为临时文件，`_helpers` 为测试辅助程序，`previews` 为预览图。正式打包只修改隔离副本中的资源文件，不在源码目录生成辅助程序或 MyGo 资源文件。`dev` 会自动同步原始 Go 源码、配置和资源的修改、重命名与删除，由隔离工作区中的 MyGo 热重建。命令结束后自动清理本次源码副本；`./scripts/stools.ps1 clean` 只回收带有归属标记且未被占用的遗留工作区，跳过正在运行的工作区、未标记的旧目录、缓存及发布产物。
 
-每次 Windows 构建会记录实际输出目录、完成状态和产物 SHA-256。发布脚本默认使用该版本最近一次构建的目录，所以 `./scripts/stools.ps1 build -Installer -Output build/releases/custom/0.8.0` 后，直接运行 `./scripts/release.ps1 package -Tag v0.8.0` 即可在该自定义目录的 `assets` 中生成附件；也可显式传入相同的 `-Output`。最新构建失败或未完成、产物内容变化或出现额外文件时拒绝打包。已有发布附件仍不会覆盖。
+每次 Windows 构建会记录实际输出目录、完成状态和产物 SHA-256。发布脚本默认使用该版本最近一次构建的目录，所以 `./scripts/stools.ps1 build -Installer -Output build/releases/custom/0.9.0` 后，直接运行 `./scripts/release.ps1 package -Tag v0.9.0` 即可在该自定义目录的 `assets` 中生成附件；也可显式传入相同的 `-Output`。最新构建失败或未完成、产物内容变化或出现额外文件时拒绝打包。已有发布附件仍不会覆盖。

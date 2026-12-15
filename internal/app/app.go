@@ -80,6 +80,7 @@ func Run() error {
 			shell.WaitPorts()
 			shell.WaitCustoms()
 			shell.WaitRecording()
+			shell.WaitCutout()
 		}
 		if directories != nil {
 			directories.workers.Wait()
@@ -183,8 +184,11 @@ func Run() error {
 		windowActions := &desktop.WindowActions{}
 		downloadDirectory, _ := mygo.App.Path(mygo.PathDownloads)
 		customActions := &desktop.CustomsActions{Downloads: downloadDirectory}
+		cutout := cutoutActions(&win)
+		catalog := append(tool.Entries(registry), tool.CutoutEntry())
 		shell = desktop.New(desktop.Dependencies{
-			Registry: registry, Catalog: tool.Entries(registry), Runner: runner, Logger: logger, Preferences: prefs,
+			Registry: registry, Catalog: catalog, Runner: runner, Logger: logger, Preferences: prefs,
+			Cutout:  cutout,
 			DataDir: dataDir, LogDir: logDir, Version: version, StartupNotice: notice,
 			Capture:   captureActions,
 			Directory: directoryActions,

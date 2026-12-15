@@ -258,6 +258,10 @@ func TestNativeTrayWorkflow(t *testing.T) {
 	testNativeWorkflow(t, "tray")
 }
 
+func TestNativeCutoutWorkflow(t *testing.T) {
+	testNativeWorkflow(t, "cutout")
+}
+
 func testNativeWorkflow(t *testing.T, mode string) {
 	if os.Getenv("STOOLS_NATIVE_E2E") != "1" {
 		t.Skip("set STOOLS_NATIVE_E2E=1 with -tags e2e")
@@ -289,7 +293,9 @@ func testNativeWorkflow(t *testing.T, mode string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
 	dataDir := t.TempDir()
 	cmd.Env = append(os.Environ(), "MYGO_AUTOMATION="+socket, "APPDATA="+dataDir, "LOCALAPPDATA="+dataDir, "TMP="+dataDir)
-	if mode == "updater" {
+	if mode == "cutout" {
+		cmd.Env = append(cmd.Env, "MYGO_ENV=production", "STOOLS_CUTOUT_DIR=")
+	} else if mode == "updater" {
 		// Keep automation while exercising packaged updater behavior. The SDK
 		// deliberately disables updating in development mode.
 		cmd.Env = append(cmd.Env, "MYGO_ENV=production", "STOOLS_TEST_UPDATER=1")
@@ -333,6 +339,10 @@ func testNativeWorkflow(t *testing.T, mode string) {
 	})
 	if mode == "updater" {
 		verifyNativeUpdater(t, client, mainID, exe)
+		return
+	}
+	if mode == "cutout" {
+		verifyNativeCutout(t, client, mainID, dataDir)
 		return
 	}
 	if mode == "tray" {
