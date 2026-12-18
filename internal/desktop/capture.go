@@ -13,12 +13,18 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/shiuoei/stools/internal/capture"
+	"github.com/shiuoei/stools/internal/ocr"
 	"github.com/shiuoei/stools/internal/settings"
 	"github.com/shiuoei/stools/internal/tool"
 )
 
+type Recognizer func(context.Context, capture.Snapshot, settings.CapturePreferences, func([]ocr.Line, error))
+
 // CaptureActions is the desktop adapter. Callbacks are delivered on the UI thread.
 type CaptureActions struct {
+	Recognize   Recognizer
+	InspectOCR  func(context.Context, func(ocr.ComponentState))
+	InstallOCR  func(context.Context, func(error))
 	QuickSelect func(context.Context, time.Duration, settings.Preferences, func(error))
 	Select      func(context.Context, time.Duration, func(*capture.Document, error))
 	Import      func(context.Context, string, string, func(*capture.Document, error))
@@ -27,6 +33,7 @@ type CaptureActions struct {
 }
 
 type captureState struct {
+	reading        *ocrSelection
 	doc            *capture.Document
 	bitmap         *ui.Bitmap
 	renderedBounds image.Rectangle
@@ -35,7 +42,10 @@ type captureState struct {
 	color          string
 	width          int
 	fontSize       int
-	caption        string
+	edit           *captionEdit
+	drag           *markDrag
+	lift           *markPreview
+	cursor         ui.Cursor
 	dataURL        string
 	status         string
 	result         string
@@ -46,9 +56,11 @@ type captureState struct {
 	cancel         context.CancelFunc
 	gesture        *capture.Mark
 	moveIndex      int
-	moveStart      capture.Point
 	hideToolbar    bool
 	settingsTab    int
+	ocrState       ocr.ComponentState
+	ocrInstalling  bool
+	ocrCheck       context.CancelFunc
 	draft          settings.CapturePreferences
 	bindings       map[string]string
 	recording      string
@@ -94,6 +106,9 @@ func (s *Shell) capturePage(c *ui.Context, p Palette) {
 			a.bindings = bindingsFor(a.draft)
 			a.resetBindingInputs()
 			s.page = "capture-settings"
+			if a.settingsTab == 3 {
+				s.inspectOCR()
+			}
 		})
 	})
 	if a.doc == nil {
@@ -123,18 +138,13 @@ func (s *Shell) capturePage(c *ui.Context, p Palette) {
 			}
 			ui.PopoverMenuButton(c, "更多操作", func(m *ui.Menu) {
 				if m.Item("清除墨迹").Chosen() {
-					a.doc.Clear(true)
-					a.moveIndex = -1
-					s.requestCaptureRender()
+					s.changeCaptureHistory("clear")
 				}
 				if m.Item("全部清屏").Chosen() {
-					a.doc.Clear(false)
-					a.moveIndex = -1
-					s.requestCaptureRender()
+					s.changeCaptureHistory("clearAll")
 				}
 				if m.Item("恢复原图范围").Chosen() {
-					a.doc.ResetCrop()
-					s.requestCaptureRender()
+					s.changeCaptureHistory("resetCrop")
 				}
 				m.Separator()
 				if m.Item("保存并关闭").Disabled(s.d.Capture == nil).Chosen() {
@@ -151,10 +161,13 @@ func (s *Shell) capturePage(c *ui.Context, p Palette) {
 			ui.Button(c, "关闭图片").Disabled(a.busy).OnClick(s.closeCaptureDocument)
 		})
 	}
-	ui.Text(c, a.status).Key("capture-status").Role(ui.RoleStatus).FontSize(12).TextColor(p.Theme.TextMuted).SingleLine().Ellipsis("…").Tooltip(a.status)
+	ui.Text(c, a.captureHint()).Key("capture-status").Role(ui.RoleStatus).FontSize(12).TextColor(p.Theme.TextMuted).SingleLine().Ellipsis("…").Tooltip(a.captureHint())
 	if a.result != "" {
 		ui.Row(c).Gap(8).Height(64).Children(func() {
 			ui.TextArea(c, &a.result).Label("识别或上传结果").ReadOnly(true).Grow(1).FillHeight()
+			if a.reading != nil {
+				ui.Button(c, "退出识别").OnClick(a.endReading)
+			}
 			if ui.Button(c, "复制文字结果").Clicked() {
 				c.WriteClipboard(a.result)
 			}
@@ -171,28 +184,27 @@ func (s *Shell) captureToolbar(c *ui.Context, p Palette) {
 				continue
 			}
 			b := ui.Button(c.Key(t.kind), t.name).Height(30).Disabled(a.busy || a.rendering)
-			if a.tool == t.kind {
+			if a.reading == nil && a.tool == t.kind {
 				b.Background(p.Selected).TextColor(p.Theme.Accent)
 			}
-			b.OnClick(func() { a.tool = t.kind; a.gesture = nil; a.moveIndex = -1 })
+			b.OnClick(func() { s.selectCaptureTool(t.kind) })
 		}
-		ui.Button(c, "撤销").Height(30).Disabled(a.busy || !a.doc.CanUndo()).OnClick(func() { a.doc.Undo(); s.requestCaptureRender() })
-		ui.Button(c, "重做").Height(30).Disabled(a.busy || !a.doc.CanRedo()).OnClick(func() { a.doc.Redo(); s.requestCaptureRender() })
+		ui.Button(c, "撤销").Height(30).Disabled(a.busy || a.edit != nil || !a.doc.CanUndo()).OnClick(func() { s.changeCaptureHistory("undo") })
+		ui.Button(c, "重做").Height(30).Disabled(a.busy || a.edit != nil || !a.doc.CanRedo()).OnClick(func() { s.changeCaptureHistory("redo") })
 	})
 	ui.Row(c).Gap(8).Children(func() {
 		ui.Text(c, "颜色").FontSize(12)
-		ui.TextInput(c, &a.color).Label("标注颜色").Width(92).Height(30)
+		ui.TextInput(c, &a.color).OnChange(s.applyMarkStyle).Label("标注颜色").Width(92).Height(30)
 		ui.Text(c, "线宽").FontSize(12)
-		ui.Button(c, "−").Label("减小线宽").Height(30).OnClick(func() { a.width = max(1, a.width-1) })
+		ui.Button(c, "−").Label("减小线宽").Height(30).OnClick(func() { a.width = max(1, a.width-1); s.applyMarkStyle() })
 		ui.Textf(c, "%d px", a.width).FontSize(12)
-		ui.Button(c, "+").Label("增大线宽").Height(30).OnClick(func() { a.width = min(128, a.width+1) })
+		ui.Button(c, "+").Label("增大线宽").Height(30).OnClick(func() { a.width = min(128, a.width+1); s.applyMarkStyle() })
 		ui.Text(c, "字号").FontSize(12)
-		ui.Button(c, "A−").Height(30).OnClick(func() { a.fontSize = max(8, a.fontSize-2) })
+		ui.Button(c, "A−").KeepFocus().Height(30).OnClick(func() { a.fontSize = max(8, a.fontSize-2); s.applyMarkStyle() })
 		ui.Textf(c, "%d", a.fontSize).FontSize(12)
-		ui.Button(c, "A+").Height(30).OnClick(func() { a.fontSize = min(256, a.fontSize+2) })
-		ui.TextInput(c, &a.caption).Label("标注文字").Placeholder("输入文字后点击图片放置").Grow(1).Height(30)
-		ui.Button(c, "更新文字").Disabled(a.moveIndex < 0 || a.busy).OnClick(func() { a.doc.EditText(a.moveIndex, a.caption); s.requestCaptureRender() })
-		ui.Button(c, "删除标注").Disabled(a.moveIndex < 0 || a.busy).OnClick(func() { a.doc.DeleteMark(a.moveIndex); a.moveIndex = -1; s.requestCaptureRender() })
+		ui.Button(c, "A+").KeepFocus().Height(30).OnClick(func() { a.fontSize = min(256, a.fontSize+2); s.applyMarkStyle() })
+		ui.Spacer(c)
+		s.captureEditButtons(c)
 	})
 }
 
@@ -221,107 +233,47 @@ func (s *Shell) captureCanvasSized(c *ui.Context, p Palette, quick bool) {
 	if quick {
 		box.AutoFocus()
 	}
-	box.Draw(func(painter *ui.Painter, r ui.Rect) {
+	box.Cursor(a.cursor).Draw(func(painter *ui.Painter, r ui.Rect) {
 		if bitmap == nil {
 			return
 		}
 		fit := imageFit(r.W, r.H, bounds)
 		fit.X += r.X
 		fit.Y += r.Y
-		painter.Image(bitmap, fit, ui.Contain)
-		if a.gesture != nil {
-			drawGesture(painter, *a.gesture, fit, bounds)
+		src := bitmap
+		if a.lift != nil && a.lift.bitmap != nil {
+			src = a.lift.bitmap
 		}
+		painter.Image(src, fit, ui.Contain)
+		painter.Clip(fit, 0, func() {
+			if a.reading != nil {
+				a.reading.paint(painter, fit, bounds, p.Theme.Accent)
+				return
+			}
+			if a.gesture != nil {
+				drawGesture(painter, *a.gesture, fit, bounds)
+			}
+			if a.moveIndex >= 0 && a.doc != nil && a.edit == nil {
+				m, ok := a.doc.MarkAt(a.moveIndex)
+				if a.drag != nil && a.gesture != nil {
+					m = *a.gesture
+				}
+				if ok {
+					drawSelectionBox(painter, markBox(m, fit, bounds), p.Theme.Accent, resizable(m.Kind))
+				}
+			}
+		})
 	})
 	box.HandleInput(func(ev ui.InputEvent) bool {
-		if a.busy || a.rendering || a.doc == nil {
-			return false
-		}
 		r := a.canvas.Bounds(c)
-		fit := imageFit(r.W, r.H, a.doc.Bounds())
-		if fit.W <= 0 || fit.H <= 0 {
-			return false
+		if a.reading != nil {
+			return a.reading.pointer(ev, imageFit(r.W, r.H, bounds), bounds)
 		}
-		inside := ev.X >= fit.X && ev.X <= fit.X+fit.W && ev.Y >= fit.Y && ev.Y <= fit.Y+fit.H
-		b := a.doc.Bounds()
-		point := capture.Point{X: float64(b.Min.X) + float64(min(max(ev.X-fit.X, 0), fit.W)/fit.W)*float64(b.Dx()), Y: float64(b.Min.Y) + float64(min(max(ev.Y-fit.Y, 0), fit.H)/fit.H)*float64(b.Dy())}
-		if ev.Kind == ui.InputScroll {
-			if ev.DY < 0 {
-				a.width = min(128, a.width+2)
-			} else {
-				a.width = max(1, a.width-2)
-			}
-			return true
-		}
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			if ev.Button != 0 || !inside {
-				return false
-			}
-			if a.tool == capture.Move {
-				a.moveIndex = a.doc.Hit(point)
-				a.moveStart = point
-				if a.moveIndex >= 0 {
-					a.caption = a.doc.Marks()[a.moveIndex].Text
-				}
-				return true
-			}
-			col, err := parseColor(a.color)
-			if err != nil {
-				a.status = err.Error()
-				return true
-			}
-			a.gesture = &capture.Mark{Kind: a.tool, Points: []capture.Point{point}, Color: col, Width: float64(a.width), Size: float64(a.fontSize), Text: a.caption}
-			if a.tool == capture.Mosaic && a.width < 8 {
-				a.gesture.Width = 12
-			}
-			if a.tool == capture.Eraser && a.width < 8 {
-				a.gesture.Width = 32
-			}
-			return true
-		case ui.InputPointerMove:
-			if a.gesture == nil {
-				return a.tool == capture.Move && a.moveIndex >= 0 && ev.Button == 0
-			}
-			s.updateGesture(point)
-			return true
-		case ui.InputPointerUp:
-			if ev.Canceled {
-				a.gesture = nil
-				return true
-			}
-			if a.tool == capture.Move && a.moveIndex >= 0 {
-				delta := capture.Point{X: point.X - a.moveStart.X, Y: point.Y - a.moveStart.Y}
-				if math.Hypot(delta.X, delta.Y) > 1 {
-					a.doc.MoveMark(a.moveIndex, delta)
-					s.requestCaptureRender()
-				}
-				return true
-			}
-			if a.gesture == nil {
-				return false
-			}
-			s.updateGesture(point)
-			m := *a.gesture
-			a.gesture = nil
-			var err error
-			if m.Kind == capture.Crop {
-				first, last := m.Points[0], m.Points[len(m.Points)-1]
-				err = a.doc.SetCrop(image.Rect(int(math.Floor(min(first.X, last.X))), int(math.Floor(min(first.Y, last.Y))), int(math.Ceil(max(first.X, last.X))), int(math.Ceil(max(first.Y, last.Y)))))
-			} else if m.Kind == capture.Text && strings.TrimSpace(m.Text) == "" {
-				err = fmt.Errorf("请先填写标注文字")
-			} else {
-				err = a.doc.Add(m)
-			}
-			if err != nil {
-				a.status = err.Error()
-			} else {
-				s.requestCaptureRender()
-			}
-			return true
-		}
-		return false
+		return s.capturePointer(ev, imageFit(r.W, r.H, bounds))
 	})
+	if a.edit != nil {
+		s.captionInput(c, p)
+	}
 }
 
 func (s *Shell) updateGesture(point capture.Point) {
@@ -371,10 +323,44 @@ func drawGesture(p *ui.Painter, m capture.Mark, fit ui.Rect, b image.Rectangle) 
 		p.Stroke(ui.Rect{X: min(a.X, z.X), Y: min(a.Y, z.Y), W: float32(math.Abs(float64(z.X - a.X))), H: float32(math.Abs(float64(z.Y - a.Y)))}, col, 0, max(1, float32(m.Width)*scale))
 		return
 	}
+	if m.Kind == capture.Ellipse {
+		cx, cy := (a.X+z.X)/2, (a.Y+z.Y)/2
+		rx, ry := max(a.X, z.X)-cx, max(a.Y, z.Y)-cy
+		const k = 0.55228475 // cubic approximation of a quarter circle
+		path.MoveTo(cx+rx, cy).
+			CubeTo(cx+rx, cy+k*ry, cx+k*rx, cy+ry, cx, cy+ry).
+			CubeTo(cx-k*rx, cy+ry, cx-rx, cy+k*ry, cx-rx, cy).
+			CubeTo(cx-rx, cy-k*ry, cx-k*rx, cy-ry, cx, cy-ry).
+			CubeTo(cx+k*rx, cy-ry, cx+rx, cy-k*ry, cx+rx, cy).Close()
+		p.StrokePath(path, max(1, float32(m.Width)*scale), col)
+		return
+	}
+	if m.Kind == capture.Text || m.Kind == capture.Number {
+		size := float32(m.Size) * scale
+		if m.Kind == capture.Number {
+			p.FillPath(path.Circle(a.X, a.Y, max(10*scale, size*.65)), col)
+			label := strconv.Itoa(m.Number)
+			p.Text(a.X-size*float32(len(label))*.3, a.Y-size*.65, label, size, ui.Hex("#FFFFFF"))
+			a.X += size
+			a.Y -= size * .65
+		}
+		for _, line := range strings.Split(m.Text, "\n") {
+			p.Text(a.X, a.Y, line, size, col)
+			a.Y += size * 1.3
+		}
+		return
+	}
 	path.MoveTo(a.X, a.Y)
 	for _, q := range m.Points[1:] {
 		v := point(q)
 		path.LineTo(v.X, v.Y)
+	}
+	if m.Kind == capture.Arrow {
+		angle := math.Atan2(float64(z.Y-a.Y), float64(z.X-a.X))
+		length := float32(max(12, m.Width*4)) * scale
+		for _, offset := range []float64{-math.Pi / 6, math.Pi / 6} {
+			path.MoveTo(z.X, z.Y).LineTo(z.X-length*float32(math.Cos(angle+offset)), z.Y-length*float32(math.Sin(angle+offset)))
+		}
 	}
 	p.StrokePath(path, max(1, float32(m.Width)*scale), col)
 }
@@ -384,11 +370,12 @@ func (s *Shell) setCaptureDocument(doc *capture.Document) {
 	if a.renderCancel != nil {
 		a.renderCancel()
 	}
+	a.endReading()
 	a.doc = doc
 	a.document++
 	a.bitmap = nil
 	a.result = ""
-	a.gesture = nil
+	a.resetCaptureInput()
 	a.moveIndex = -1
 	a.rendering = false
 	a.dataURL = ""
@@ -403,6 +390,9 @@ func (s *Shell) requestCaptureRender() {
 		return
 	}
 	a.rendering = true
+	if !a.busy {
+		a.status = ""
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.renderCancel = cancel
 	snapshot, revision, generation, dispatch := a.doc.Snapshot(), a.doc.Revision(), a.document, s.d.Dispatch
@@ -424,7 +414,6 @@ func (s *Shell) requestCaptureRender() {
 			}
 			a.bitmap = ui.NewBitmap(img)
 			a.renderedBounds = snapshot.Bounds()
-			a.status = fmt.Sprintf("%d × %d 像素 · %d 项标注", snapshot.Bounds().Dx(), snapshot.Bounds().Dy(), len(a.doc.Marks()))
 		})
 	}()
 }
@@ -498,6 +487,10 @@ func (s *Shell) cancelCapture() {
 	}
 	a.operation++
 	a.busy = false
+	if a.ocrInstalling {
+		a.ocrInstalling = false
+		s.inspectOCR()
+	}
 	a.status = "操作已取消"
 }
 
@@ -530,8 +523,21 @@ func (s *Shell) captureOutput(action string) {
 	if a.busy || a.doc == nil || s.d.Capture == nil {
 		return
 	}
+	if !s.commitCaption() {
+		return
+	}
 	ctx, id := s.beginCaptureOperation()
+	a.endReading()
 	a.status = "正在处理…"
+	if action == "ocr" {
+		if s.d.Capture.Recognize == nil {
+			a.busy = false
+			a.status = "识别服务不可用"
+			return
+		}
+		s.startReading(ctx, id)
+		return
+	}
 	s.d.Capture.Output(ctx, a.doc.Snapshot(), action, s.prefs.Capture, func(result string, err error) {
 		if s.closed || a.operation != id {
 			return
@@ -541,13 +547,11 @@ func (s *Shell) captureOutput(action string) {
 			a.status = err.Error()
 			return
 		}
-		if action == "ocr" || action == "upload" {
+		if action == "upload" {
 			a.result = result
 		}
 		a.status = result
-		if action == "ocr" {
-			a.status = "文字识别完成"
-		}
+
 		if action == "upload" {
 			a.status = "图床上传完成"
 		}
@@ -563,10 +567,12 @@ func (s *Shell) closeCaptureDocument() {
 		a.renderCancel()
 	}
 	a.document++
+	a.endReading()
 	a.doc = nil
 	a.bitmap = nil
-	a.gesture = nil
+	a.resetCaptureInput()
 	a.result = ""
+	a.moveIndex = -1
 	a.rendering = false
 	a.status = "图片已关闭"
 	if s.captureClosed != nil {
@@ -624,10 +630,25 @@ func parseShortcut(text string) (ui.Modifiers, ui.Key, bool) {
 }
 
 func (s *Shell) captureShortcuts(c *ui.Context) {
+	a := &s.capture
+	if a.reading != nil {
+		c.OnWindowShortcut(0, ui.KeyEscape, a.endReading)
+		if !c.FocusTakesText() {
+			c.OnWindowShortcut(ui.Cmd, ui.KeyA, func() { a.reading.all() })
+			c.OnWindowShortcut(ui.Cmd, ui.KeyC, func() { c.WriteClipboard(a.result) })
+		}
+		return
+	}
+	if a.edit != nil || a.gesture != nil || a.drag != nil {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() { a.resetCaptureInput(); a.canvas.Focus(c) })
+		return
+	}
 	if c.FocusTakesText() {
 		return
 	}
-	a := &s.capture
+	if a.moveIndex >= 0 && !a.busy {
+		c.OnShortcut(0, ui.KeyDelete, s.deleteSelectedMark)
+	}
 	for action, chords := range bindingsFor(s.prefs.Capture) {
 		for _, chord := range strings.Split(chords, "|") {
 			mods, key, ok := parseShortcut(chord)
@@ -640,7 +661,7 @@ func (s *Shell) captureShortcuts(c *ui.Context) {
 				}
 				for _, tool := range annotationTools {
 					if action == string(tool.kind) {
-						a.tool = tool.kind
+						s.selectCaptureTool(tool.kind)
 						return
 					}
 				}
@@ -654,25 +675,14 @@ func (s *Shell) captureShortcuts(c *ui.Context) {
 					for i, col := range colors {
 						if a.color == col {
 							a.color = colors[(i+1)%len(colors)]
+							s.applyMarkStyle()
 							return
 						}
 					}
 					a.color = colors[0]
-				case "undo":
-					if a.doc != nil {
-						a.doc.Undo()
-						s.requestCaptureRender()
-					}
-				case "redo":
-					if a.doc != nil {
-						a.doc.Redo()
-						s.requestCaptureRender()
-					}
-				case "clear", "clearAll":
-					if a.doc != nil {
-						a.doc.Clear(action == "clear")
-						s.requestCaptureRender()
-					}
+					s.applyMarkStyle()
+				case "undo", "redo", "clear", "clearAll":
+					s.changeCaptureHistory(action)
 				default:
 					s.captureOutput(action)
 				}

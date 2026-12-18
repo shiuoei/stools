@@ -124,29 +124,42 @@ func verifyNativeTray(t *testing.T, c *nativeClient, mainID int, exe string, env
 	}
 	u.NewProc("PostMessageW").Call(app, 0x001F, 0, 0) // WM_CANCELMODE, only the test-owned menu
 	waitNative(t, func() bool { return nativeClassWindow(c.pid, "#32768") == 0 })
-	// A quick capture launched from the hidden main window must not bring the
-	// main window back when the user cancels the independent selection window.
-	u.NewProc("PostMessageW").Call(root, 0x0010, 0, 0)
-	waitNative(t, func() bool { return !visible() })
-	chooseNativeTrayItem(t, c.pid, app, iconID, 1)
-	t.Log("waiting for tray capture selection")
-	selection := 0
-	waitNative(t, func() bool {
-		for _, w := range c.windows() {
-			if w.Title == "STools · 选择截图区域" && w.Visible {
-				selection = w.ID
-				return true
+	checkCapture := func(wantVisible, wantMinimized bool) {
+		t.Helper()
+		checkState := func() {
+			t.Helper()
+			shown, _, _ := u.NewProc("IsWindowVisible").Call(root)
+			iconic, _, _ := u.NewProc("IsIconic").Call(root)
+			if (shown != 0) != wantVisible || (iconic != 0) != wantMinimized {
+				t.Fatalf("capture changed main window state: visible=%d minimized=%d", shown, iconic)
 			}
 		}
-		return false
-	})
-	c.key(selection, 0x1B)
-	waitNative(t, func() bool { return len(c.windows()) == 1 })
-	if visible() {
-		t.Fatal("tray capture reopened main window")
+		chooseNativeTrayItem(t, c.pid, app, iconID, 1)
+		selection := 0
+		waitNative(t, func() bool {
+			for _, w := range c.windows() {
+				if w.Title == "STools · 选择截图区域" && w.Visible {
+					selection = w.ID
+					return true
+				}
+			}
+			return false
+		})
+		checkState()
+		c.key(selection, 0x1B)
+		waitNative(t, func() bool { return len(c.windows()) == 1 })
+		checkState()
 	}
+	checkCapture(true, false)
+	u.NewProc("ShowWindow").Call(root, 6)
+	checkCapture(true, true)
+	leftClick()
+	waitNative(t, func() bool { iconic, _, _ := u.NewProc("IsIconic").Call(root); return iconic == 0 && visible() })
+	u.NewProc("PostMessageW").Call(root, 0x0010, 0, 0)
+	waitNative(t, func() bool { return !visible() })
+	checkCapture(false, false)
 	chooseNativeTrayItem(t, c.pid, app, iconID, 7)
-	t.Log("native tray: positive presence, 20 hide/restore cycles, minimize restore, second instance, native menu, hidden capture cancellation and tray exit")
+	t.Log("native tray: positive presence, 20 hide/restore cycles, minimize restore, second instance, native menu, visible/minimized/hidden capture cancellation and tray exit")
 }
 
 func chooseNativeTrayItem(t *testing.T, pid uint32, app uintptr, iconID uint32, index int) {

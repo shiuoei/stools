@@ -14,6 +14,7 @@ type CapturePreferences struct {
 	UploadPort     int    `json:"uploadPort"`
 	UploadBed      string `json:"uploadBed"`
 	UploadClose    bool   `json:"uploadClose"`
+	OCREngine      int    `json:"ocrEngine"` // 0 automatic, 1 small, 2 tiny, 3 Tesseract
 	OCRExecutable  string `json:"ocrExecutable"`
 	OCRLanguage    string `json:"ocrLanguage"`
 	AutoCenter     bool   `json:"autoCenter"`
@@ -27,6 +28,9 @@ func DefaultCapture() CapturePreferences {
 }
 
 func (p CapturePreferences) Validate() error {
+	if p.OCREngine < 0 || p.OCREngine > 3 {
+		return errors.New("无效的文字识别模式")
+	}
 	if p.UploadPort < 1 || p.UploadPort > 65535 {
 		return errors.New("图床端口应在 1–65535 之间")
 	}

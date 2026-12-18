@@ -249,3 +249,37 @@ func TestFilenameTokensAndTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkPreviewAndReplacementAreIsolated(t *testing.T) {
+	d := document(t)
+	empty := render(t, d)
+	m := mark(Ellipse)
+	if err := d.Add(m); err != nil {
+		t.Fatal(err)
+	}
+	before := d.Snapshot()
+	old := render(t, d)
+	preview, err := d.Without(0).Render(context.Background())
+	if err != nil || !bytes.Equal(empty.Pix, preview.Pix) {
+		t.Fatal("preview failed to lift selected mark")
+	}
+	edited, _ := d.MarkAt(0)
+	edited.Points[0].X += 30
+	if err := d.Replace(0, edited); err != nil {
+		t.Fatal(err)
+	}
+	edited.Points[0].X += 50
+	stable, err := before.Render(context.Background())
+	actual, _ := d.MarkAt(0)
+	if err != nil || !bytes.Equal(stable.Pix, old.Pix) || actual.Points[0].X != 50 {
+		t.Fatal("replacement mutated previous snapshot or retained caller points")
+	}
+	rev := d.Revision()
+	if err := d.Replace(0, actual); err != nil || rev != d.Revision() {
+		t.Fatal("unchanged mark added a history entry")
+	}
+	d.Undo()
+	if !bytes.Equal(render(t, d).Pix, old.Pix) {
+		t.Fatal("undo failed to restore original mark")
+	}
+}

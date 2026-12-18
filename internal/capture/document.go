@@ -10,6 +10,7 @@ import (
 	"image/draw"
 	"math"
 	"slices"
+	"strings"
 )
 
 const (
@@ -63,7 +64,10 @@ func New(src image.Image) (*Document, error) {
 	if src == nil {
 		return nil, errors.New("没有可编辑的图片")
 	}
-	b := src.Bounds()
+	return newDocument(src, src.Bounds())
+}
+
+func newDocument(src image.Image, b image.Rectangle) (*Document, error) {
 	if b.Dx() <= 0 || b.Dy() <= 0 || int64(b.Dx())*int64(b.Dy()) > MaxPixels {
 		return nil, errors.New("图片尺寸无效或超过 2400 万像素")
 	}
@@ -71,13 +75,6 @@ func New(src image.Image) (*Document, error) {
 	draw.Draw(base, base.Bounds(), src, b.Min, draw.Src)
 	return &Document{base: base, current: state{Crop: base.Bounds()}, revision: 1}, nil
 }
-
-type regionImage struct {
-	image.Image
-	rect image.Rectangle
-}
-
-func (r regionImage) Bounds() image.Rectangle { return r.rect }
 
 // NewRegion discards pixels outside the selected region. Undo/reset cannot
 // reveal the rest of the desktop after a region screenshot is accepted.
@@ -89,7 +86,7 @@ func NewRegion(src image.Image, rect image.Rectangle) (*Document, error) {
 	if rect.Dx() < 2 || rect.Dy() < 2 {
 		return nil, errors.New("截图区域至少为 2×2 像素")
 	}
-	return New(regionImage{Image: src, rect: rect})
+	return newDocument(src, rect)
 }
 
 func clone(s state) state {
@@ -119,10 +116,18 @@ func (d *Document) Marks() []Mark {
 	return marks
 }
 
-func (d *Document) Add(m Mark) error {
-	if len(d.current.Marks) >= MaxMarks {
-		return errors.New("标注数量已达 500，请清理后继续")
+func (d *Document) MarkCount() int { return len(d.current.Marks) }
+
+func (d *Document) MarkAt(index int) (Mark, bool) {
+	if index < 0 || index >= d.MarkCount() {
+		return Mark{}, false
 	}
+	m := d.current.Marks[index]
+	m.Points = slices.Clone(m.Points)
+	return m, true
+}
+
+func (m *Mark) prepare() error {
 	if len(m.Points) == 0 || len(m.Points) > MaxPoints {
 		return errors.New("笔画点数无效")
 	}
@@ -144,12 +149,40 @@ func (d *Document) Add(m Mark) error {
 	if len([]rune(m.Text)) > 2000 {
 		return errors.New("标注文字最多 2000 字")
 	}
+	m.Points = slices.Clone(m.Points)
+	return nil
+}
+
+func (d *Document) Add(m Mark) error {
+	if d.MarkCount() >= MaxMarks {
+		return errors.New("标注数量已达 500，请清理后继续")
+	}
+	if err := m.prepare(); err != nil {
+		return err
+	}
 	if m.Kind == Number {
 		m.Number = d.NextNumber()
 	}
-	m.Points = slices.Clone(m.Points)
 	d.checkpoint()
 	d.current.Marks = append(d.current.Marks, m)
+	return nil
+}
+
+// Replace commits a whole drag or text edit as one undoable change.
+func (d *Document) Replace(index int, m Mark) error {
+	if index < 0 || index >= d.MarkCount() || d.current.Marks[index].Kind != m.Kind {
+		return errors.New("标注已更改，请重新选择")
+	}
+	if err := m.prepare(); err != nil {
+		return err
+	}
+	old := d.current.Marks[index]
+	m.Number = old.Number
+	if old.Text == m.Text && old.Color == m.Color && old.Size == m.Size && old.Width == m.Width && slices.Equal(old.Points, m.Points) {
+		return nil
+	}
+	d.checkpoint()
+	d.current.Marks[index] = m
 	return nil
 }
 
@@ -269,8 +302,21 @@ func (m Mark) Bounds() image.Rectangle {
 		y1 = max(y1, p.Y)
 	}
 	if m.Kind == Text || m.Kind == Number {
-		x1 += max(m.Size, float64(len([]rune(m.Text)))*m.Size)
-		y1 += m.Size * 1.5
+		if m.Kind == Number {
+			r := max(10, m.Size*0.65)
+			x0, y0, x1, y1 = p.X-r, p.Y-r, p.X+r, p.Y+r
+			if m.Text == "" {
+				return image.Rect(int(math.Floor(x0)), int(math.Floor(y0)), int(math.Ceil(x1)), int(math.Ceil(y1)))
+			}
+			x1 = p.X + m.Size
+		}
+		lines := strings.Split(m.Text, "\n")
+		width := 1
+		for _, line := range lines {
+			width = max(width, len([]rune(line)))
+		}
+		x1 += float64(width) * m.Size
+		y1 = y0 + m.Size*1.3*float64(len(lines))
 	}
 	return image.Rect(int(math.Floor(x0)), int(math.Floor(y0)), int(math.Ceil(x1))+1, int(math.Ceil(y1))+1)
 }
@@ -280,12 +326,26 @@ type Snapshot struct {
 	state state
 }
 
-func (d *Document) Snapshot() Snapshot     { return Snapshot{base: d.base, state: clone(d.current)} }
+func (d *Document) Snapshot() Snapshot { return Snapshot{base: d.base, state: clone(d.current)} }
+
+// Without returns a preview snapshot with the active mark lifted off the image.
+func (d *Document) Without(index int) Snapshot {
+	s := d.Snapshot()
+	if index >= 0 && index < d.MarkCount() {
+		s.state.Marks = slices.Delete(s.state.Marks, index, index+1)
+	}
+	return s
+}
 func (s Snapshot) Bounds() image.Rectangle { return s.state.Crop }
 
 func (s Snapshot) Render(ctx context.Context) (*image.NRGBA, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if len(s.state.Marks) == 0 {
+		out := image.NewNRGBA(image.Rectangle{Max: s.state.Crop.Size()})
+		draw.Draw(out, out.Bounds(), s.base, s.state.Crop.Min, draw.Src)
+		return out, ctx.Err()
 	}
 	b := s.base.Bounds()
 	layer := image.NewNRGBA(b)

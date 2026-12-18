@@ -13,12 +13,14 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/shiuoei/stools/internal/capture"
 	"github.com/shiuoei/stools/internal/desktop"
+	"github.com/shiuoei/stools/internal/ocr"
 	"github.com/shiuoei/stools/internal/screen"
 	"github.com/shiuoei/stools/internal/settings"
 )
 
 // captureController owns OS windows and workers; its fields are main-thread only.
 type captureController struct {
+	ocr               ocr.Client
 	lifecycle         *lifecycleController
 	main              *mygo.Window
 	ctx               context.Context
@@ -38,7 +40,7 @@ func newCaptureController(main *mygo.Window, onHotkey func()) *captureController
 }
 
 func (b *captureController) actions() *desktop.CaptureActions {
-	return &desktop.CaptureActions{QuickSelect: b.quickSelect, Select: b.selectRegion, Import: b.importImage, Output: b.output, SetHotkey: b.setHotkey}
+	return &desktop.CaptureActions{Recognize: b.recognize, InspectOCR: b.inspectOCR, InstallOCR: b.installOCR, QuickSelect: b.quickSelect, Select: b.selectRegion, Import: b.importImage, Output: b.output, SetHotkey: b.setHotkey}
 }
 
 func (b *captureController) setHotkey(key string) error {
@@ -112,7 +114,17 @@ func (b *captureController) selectRegionFlow(ctx context.Context, delay time.Dur
 	display := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
 	r := display.Bounds
 	target := screen.Target{ID: display.ID, Bounds: image.Rect(r.X, r.Y, r.X+r.Width, r.Y+r.Height)}
-	restore := b.lifecycle.hideForWorkflow()
+	// Capture the desktop as displayed, including our own window if visible.
+	// Only create the selection overlay after the snapshot is complete.
+	if prefs != nil {
+		if mode := ocrMode(prefs.Capture); mode != "" {
+			b.work(ctx, func(ctx context.Context) {
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				_, _ = b.ocr.Run(ctx, mode, nil)
+			})
+		}
+	}
 	selectionCtx := ctx
 	b.work(ctx, func(ctx context.Context) {
 		timer := time.NewTimer(max(delay, 180*time.Millisecond))
@@ -130,22 +142,21 @@ func (b *captureController) selectRegionFlow(ctx context.Context, delay time.Dur
 				return
 			}
 			if err != nil || selectionCtx.Err() != nil {
-				restore()
 				if err == nil {
 					err = selectionCtx.Err()
 				}
 				done(nil, err)
 				return
 			}
-			b.openSelection(selectionCtx, img, display, prefs, restore, done)
+			b.openSelection(selectionCtx, img, display, prefs, done)
 		})
 	})
 }
 
-func (b *captureController) openSelection(ctx context.Context, img image.Image, display mygo.Display, prefs *settings.Preferences, restore func(), done func(*capture.Document, error)) {
+func (b *captureController) openSelection(ctx context.Context, img image.Image, display mygo.Display, prefs *settings.Preferences, done func(*capture.Document, error)) {
 	bitmap := ui.NewBitmap(img)
-	var start, end ui.Point
-	dragging, finished, accepting := false, false, false
+	var selection desktop.CaptureSelection
+	finished, accepting := false, false
 	var win *mygo.Window
 	var quick *desktop.QuickCapture
 	finish := func(doc *capture.Document, err error) {
@@ -164,11 +175,11 @@ func (b *captureController) openSelection(ctx context.Context, img image.Image, 
 			win.Close()
 		}
 		if !b.closed {
-			restore()
 			done(doc, err)
 		}
 	}
-	selected := image.Rect(0, 0, display.Bounds.Width, display.Bounds.Height)
+	var selected image.Rectangle
+	var firstAction string
 	accepted := func(doc *capture.Document, err error) {
 		if finished || b.closed {
 			return
@@ -189,54 +200,24 @@ func (b *captureController) openSelection(ctx context.Context, img image.Image, 
 			func(outputCtx context.Context, snap capture.Snapshot, action string, p settings.CapturePreferences, complete func(string, error)) {
 				b.outputWithParent(outputCtx, snap, action, p, win, complete)
 			}, func() { finish(nil, nil) })
+		quick.SetRecognizer(b.recognize)
 		win.SetTitle("STools · 截图快捷编辑")
 		win.Invalidate()
+		quick.Activate(firstAction)
 	}
-	accept := func(full bool) {
+	accept := func(rect, pixels image.Rectangle, action string) {
 		if finished || accepting {
 			return
 		}
-		bounds := img.Bounds()
+		accepting, selected, firstAction = true, rect, action
 		source := img
-		if !full {
-			w, h := float64(display.Bounds.Width), float64(display.Bounds.Height)
-			x0, y0, x1, y1 := float64(min(start.X, end.X))/w, float64(min(start.Y, end.Y))/h, float64(max(start.X, end.X))/w, float64(max(start.Y, end.Y))/h
-			r := image.Rect(int(x0*float64(bounds.Dx())), int(y0*float64(bounds.Dy())), int(x1*float64(bounds.Dx())), int(y1*float64(bounds.Dy()))).Intersect(bounds)
-			if r.Dx() < 2 || r.Dy() < 2 {
-				return
+		b.work(ctx, func(workerCtx context.Context) {
+			doc, err := capture.NewRegion(source, pixels)
+			if workerCtx.Err() != nil {
+				err = workerCtx.Err()
 			}
-			selected = image.Rect(int(min(start.X, end.X)), int(min(start.Y, end.Y)), int(max(start.X, end.X)), int(max(start.Y, end.Y))).Intersect(selected)
-			// Document creation and pixel copies run on a worker.
-			accepting = true
-			b.work(ctx, func(workerCtx context.Context) {
-				doc, err := capture.NewRegion(source, r)
-				if workerCtx.Err() != nil {
-					err = workerCtx.Err()
-				}
-				b.main.Update(func() {
-					if ctx.Err() != nil {
-						finish(nil, ctx.Err())
-						return
-					}
-					accepted(doc, err)
-				})
-			})
-		} else {
-			accepting = true
-			b.work(ctx, func(workerCtx context.Context) {
-				doc, err := capture.New(source)
-				if workerCtx.Err() != nil {
-					err = workerCtx.Err()
-				}
-				b.main.Update(func() {
-					if ctx.Err() != nil {
-						finish(nil, ctx.Err())
-						return
-					}
-					accepted(doc, err)
-				})
-			})
-		}
+			b.main.Update(func() { accepted(doc, err) })
+		})
 	}
 	win = mygo.NewWindow(mygo.WindowOptions{
 		Title: "STools · 选择截图区域", Width: display.Bounds.Width, Height: display.Bounds.Height, UseContentSize: true,
@@ -251,53 +232,7 @@ func (b *captureController) openSelection(ctx context.Context, img image.Image, 
 				quick.View(c)
 				return
 			}
-			ui.Box(c).Fill().Focusable().AutoFocus().Label("截图选区").Draw(func(p *ui.Painter, r ui.Rect) {
-				p.Image(bitmap, r, ui.Contain)
-				shade := ui.RGBA(0, 0, 0, 0.4)
-				x, y, w, h := min(start.X, end.X), min(start.Y, end.Y), max(start.X, end.X)-min(start.X, end.X), max(start.Y, end.Y)-min(start.Y, end.Y)
-				if !dragging {
-					p.Fill(r, shade, 0)
-				} else {
-					p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: y}, shade, 0)
-					p.Fill(ui.Rect{X: r.X, Y: r.Y + y + h, W: r.W, H: max(0, r.H-y-h)}, shade, 0)
-					p.Fill(ui.Rect{X: r.X, Y: r.Y + y, W: x, H: h}, shade, 0)
-					p.Fill(ui.Rect{X: r.X + x + w, Y: r.Y + y, W: max(0, r.W-x-w), H: h}, shade, 0)
-					p.Stroke(ui.Rect{X: r.X + x, Y: r.Y + y, W: w, H: h}, ui.Hex("#007AFF"), 0, 2)
-				}
-				p.Fill(ui.Rect{X: r.X + 20, Y: r.Y + 20, W: 420, H: 38}, ui.RGBA(0, 0, 0, 0.8), 8)
-				p.Text(r.X+32, r.Y+30, "拖动选择区域 · Enter 截取整屏 · Esc 取消", 14, ui.Hex("#FFFFFF"))
-			}).HandleInput(func(ev ui.InputEvent) bool {
-				switch ev.Kind {
-				case ui.InputPointerDown:
-					if ev.Button != 0 || accepting {
-						return false
-					}
-					start = ui.Point{X: ev.X, Y: ev.Y}
-					end = start
-					dragging = true
-					return true
-				case ui.InputPointerMove:
-					if !dragging {
-						return false
-					}
-					end = ui.Point{X: ev.X, Y: ev.Y}
-					return true
-				case ui.InputPointerUp:
-					if !dragging {
-						return false
-					}
-					if ev.Canceled {
-						dragging = false
-						return true
-					}
-					end = ui.Point{X: ev.X, Y: ev.Y}
-					accept(false)
-					return true
-				}
-				return false
-			})
-			c.OnShortcut(0, ui.KeyEscape, func() { finish(nil, nil) })
-			c.OnShortcut(0, ui.KeyEnter, func() { accept(true) })
+			selection.View(c, bitmap, img.Bounds(), prefs, accepting, accept, func() { finish(nil, nil) })
 		}),
 	})
 	b.overlay = win
@@ -383,7 +318,7 @@ func (b *captureController) outputWithParent(ctx context.Context, snapshot captu
 		case "pin":
 			pin, err = snapshot.Render(ctx)
 			result = "已创建置顶贴图"
-		case "copy", "copyClose", "ocr", "upload":
+		case "copy", "copyClose", "upload":
 			var data []byte
 			data, err = snapshot.PNG(ctx)
 			if err == nil {
@@ -393,8 +328,7 @@ func (b *captureController) outputWithParent(ctx context.Context, snapshot captu
 						err = mygo.Clipboard.WriteImage(data)
 						result = "图片已复制"
 					}
-				case "ocr":
-					result, err = capture.OCR(ctx, data, prefs.OCRExecutable, prefs.OCRLanguage)
+
 				case "upload":
 					result, err = capture.Upload(ctx, data, prefs.UploadPort, prefs.UploadBed)
 				}
@@ -461,4 +395,72 @@ func (b *captureController) openPin(img image.Image, prefs settings.CapturePrefe
 		point := mygo.Screen.CursorScreenPoint()
 		win.SetPosition(point.X, point.Y)
 	}
+}
+
+func ocrMode(p settings.CapturePreferences) string {
+	if !ocr.Available || p.OCREngine == 3 || p.OCREngine == 0 && (p.OCRExecutable != "" || p.OCRLanguage != "eng") {
+		return ""
+	}
+	if p.OCREngine == 2 {
+		return "tiny"
+	}
+	return "small"
+}
+
+func (b *captureController) inspectOCR(ctx context.Context, done func(ocr.ComponentState)) {
+	b.work(ctx, func(workerCtx context.Context) {
+		state := ocr.Inspect(workerCtx)
+		b.main.Update(func() {
+			if !b.closed && ctx.Err() == nil {
+				done(state)
+			}
+		})
+	})
+}
+
+func (b *captureController) installOCR(ctx context.Context, done func(error)) {
+	b.work(ctx, func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		err := ocr.Install(ctx)
+		if err == nil {
+			_, err = b.ocr.Run(ctx, "small", nil)
+		}
+		b.main.Update(func() {
+			if !b.closed {
+				done(err)
+			}
+		})
+	})
+}
+
+func (b *captureController) recognize(ctx context.Context, snap capture.Snapshot, p settings.CapturePreferences, done func([]ocr.Line, error)) {
+	b.work(ctx, func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		data, err := snap.PNG(ctx)
+		var lines []ocr.Line
+		if err == nil {
+			mode := ocrMode(p)
+			if mode != "" {
+				lines, err = b.ocr.Run(ctx, mode, data)
+			}
+			if mode == "" || (p.OCREngine == 0 && errors.Is(err, ocr.ErrMissing)) {
+				var text string
+				text, err = capture.OCR(ctx, data, p.OCRExecutable, p.OCRLanguage)
+				if err != nil && mode != "" {
+					err = ocr.ErrMissing
+				}
+				lines = []ocr.Line{{Text: text}}
+			}
+		}
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		b.main.Update(func() {
+			if !b.closed {
+				done(lines, err)
+			}
+		})
+	})
 }

@@ -130,6 +130,10 @@ func (s *Shell) Close() {
 	if s.capture.renderCancel != nil {
 		s.capture.renderCancel()
 	}
+	s.capture.resetCaptureInput()
+	if s.capture.ocrCheck != nil {
+		s.capture.ocrCheck()
+	}
 	s.d.Runner.Close()
 }
 

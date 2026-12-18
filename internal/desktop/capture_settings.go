@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/shiuoei/stools/internal/capture"
+	"github.com/shiuoei/stools/internal/ocr"
 	"github.com/shiuoei/stools/internal/settings"
 )
 
@@ -20,7 +22,11 @@ func (s *Shell) captureSettings(c *ui.Context, p Palette) {
 		ui.Spacer(c)
 		ui.Button(c, "返回截图").OnClick(func() { s.page = "capture" })
 	})
-	ui.Segmented(c, &a.settingsTab, "常规", "工具显示", "编辑快捷键", "OCR 与图床")
+	ui.Segmented(c, &a.settingsTab, "常规", "工具显示", "编辑快捷键", "OCR 与图床").OnChange(func() {
+		if a.settingsTab == 3 {
+			s.inspectOCR()
+		}
+	})
 	ui.Scroll(c).Grow(1).MinHeight(0).Gap(16).Children(func() {
 		panel(c.Key(a.settingsTab), p).Children(func() {
 			switch a.settingsTab {
@@ -32,7 +38,7 @@ func (s *Shell) captureSettings(c *ui.Context, p Palette) {
 				ui.Text(c, "变量：{Y} {M} {D} {H} {m} {s} {ms} {rand} {since_second} {since_millisecond}").FontSize(12).TextColor(p.Theme.TextMuted)
 				ui.Checkbox(c, &a.draft.AutoCenter, "贴图窗口自动居中")
 				ui.Checkbox(c, &a.draft.Border, "贴图显示边框")
-				ui.Button(c, "恢复原图范围").Disabled(a.doc == nil || a.busy).OnClick(func() { a.doc.ResetCrop(); s.requestCaptureRender() })
+				ui.Button(c, "恢复原图范围").Disabled(a.doc == nil || a.busy).OnClick(func() { s.changeCaptureHistory("resetCrop") })
 			case 1:
 				ui.Text(c, "在编辑工具栏显示").Bold()
 				for _, tool := range annotationTools {
@@ -81,14 +87,26 @@ func (s *Shell) captureSettings(c *ui.Context, p Palette) {
 					})
 				}
 			case 3:
-				ui.Text(c, "本地 OCR（Tesseract）").Bold()
-				ui.TextInput(c, &a.draft.OCRExecutable).Label("OCR 程序路径").Placeholder("留空则从 PATH 查找 tesseract")
-				ui.TextInput(c, &a.draft.OCRLanguage).Label("OCR 语言").Placeholder("eng 或 chi_sim+eng，需要安装对应语言包")
+				ui.Text(c, "本地文字识别").Bold()
+				if ocr.Available {
+					ui.Segmented(c, &a.draft.OCREngine, "自动", "Small 均衡", "Tiny 极速", "Tesseract").Label("识别引擎")
+					ui.Text(c, "自动优先使用 Small，保留已有的自定义 Tesseract 配置。识别在本机完成。").FontSize(12).TextColor(p.Theme.TextMuted)
+					s.ocrComponentRow(c, p)
+				}
+				if !ocr.Available || a.draft.OCREngine == 3 {
+					ui.Text(c, "Tesseract 兼容设置").FontSize(12)
+					ui.Row(c).Gap(8).Children(func() {
+						ui.TextInput(c, &a.draft.OCRExecutable).Grow(1).Label("OCR 程序路径").Placeholder("留空则从 PATH 查找 tesseract")
+						ui.TextInput(c, &a.draft.OCRLanguage).Width(220).Label("OCR 语言").Placeholder("eng 或 chi_sim+eng")
+					})
+				}
 				ui.Divider(c)
 				ui.Text(c, "本地图床服务").Bold()
 				ui.Text(c, "仅点击上传时发送当前图片到 127.0.0.1 的指定端口，兼容原项目图床协议。").FontSize(12).TextColor(p.Theme.TextMuted)
-				ui.TextInput(c, &a.port).Label("图床端口").Placeholder("4126")
-				ui.TextInput(c, &a.draft.UploadBed).Label("图床名称").Placeholder("图床名称，可留空")
+				ui.Row(c).Gap(8).Children(func() {
+					ui.TextInput(c, &a.port).Width(130).Label("图床端口").Placeholder("4126")
+					ui.TextInput(c, &a.draft.UploadBed).Grow(1).Label("图床名称").Placeholder("图床名称，可留空")
+				})
 				ui.Checkbox(c, &a.draft.UploadClose, "上传成功后关闭图片")
 			}
 		})
@@ -199,4 +217,73 @@ func formatShortcut(mods ui.Modifiers, key ui.Key) string {
 		parts = append(parts, "Alt")
 	}
 	return strings.Join(append(parts, name), "+")
+}
+
+func (s *Shell) inspectOCR() {
+	a := &s.capture
+	if a.ocrInstalling || !ocr.Available || s.d.Capture == nil || s.d.Capture.InspectOCR == nil {
+		return
+	}
+	if a.ocrCheck != nil {
+		a.ocrCheck()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.ocrCheck = cancel
+	a.ocrState = ocr.Unknown
+	s.d.Capture.InspectOCR(ctx, func(state ocr.ComponentState) {
+		if s.closed || ctx.Err() != nil {
+			return
+		}
+		cancel()
+		a.ocrCheck = nil
+		a.ocrState = state
+	})
+}
+
+func (s *Shell) ocrComponentRow(c *ui.Context, p Palette) {
+	a := &s.capture
+	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		var label string
+		switch a.ocrState {
+		case ocr.Unknown:
+			ui.Text(c, "正在检查本地 OCR 组件…").Role(ui.RoleStatus)
+			return
+		case ocr.Missing:
+			if a.ocrInstalling {
+				ui.Text(c, "正在安装 OCR 组件…").Role(ui.RoleStatus)
+				ui.Button(c, "取消安装").OnClick(s.cancelCapture)
+				return
+			}
+			ui.Button(c, "安装 OCR 组件").Disabled(a.busy || s.d.Capture == nil || s.d.Capture.InstallOCR == nil).OnClick(s.installOCR)
+			ui.Text(c, "下载约 116 MB，包含两种模型和运行库").FontSize(12).TextColor(p.Theme.TextMuted)
+			return
+		case ocr.Installed:
+			label = "OCR 组件已安装（Small 和 Tiny）"
+		case ocr.Bundled:
+			label = "便携版已包含 OCR 组件（Small 和 Tiny）"
+		case ocr.Damaged:
+			label = "OCR 组件校验失败，请检查本地文件"
+		}
+		ui.Text(c, label).Role(ui.RoleStatus)
+		ui.Button(c, "重新检查").Disabled(a.busy).OnClick(s.inspectOCR)
+	})
+}
+
+func (s *Shell) installOCR() {
+	a := &s.capture
+	ctx, id := s.beginCaptureOperation()
+	a.ocrInstalling = true
+	a.status = "正在下载并校验 OCR 组件…"
+	s.d.Capture.InstallOCR(ctx, func(err error) {
+		if s.closed || a.operation != id {
+			return
+		}
+		a.busy = false
+		a.ocrInstalling = false
+		s.inspectOCR()
+		a.status = "OCR 组件已就绪"
+		if err != nil {
+			a.status = "安装失败，请检查网络和本地组件"
+		}
+	})
 }

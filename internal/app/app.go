@@ -99,6 +99,7 @@ func Run() error {
 	defer func() {
 		if captures != nil {
 			captures.workers.Wait()
+			captures.ocr.Close()
 		}
 	}()
 	version := mygo.App.Version()

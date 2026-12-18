@@ -14,8 +14,50 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/shiuoei/stools/internal/capture"
+	"github.com/shiuoei/stools/internal/ocr"
 	"github.com/shiuoei/stools/internal/settings"
 )
+
+func TestOCRComponentStatus(t *testing.T) {
+	if !ocr.Available {
+		t.Skip("unsupported platform")
+	}
+	s, _ := fixture(t)
+	s.page = "capture"
+	state := ocr.Installed
+	installs := 0
+	s.d.Capture = &CaptureActions{
+		InspectOCR: func(_ context.Context, done func(ocr.ComponentState)) { done(state) },
+		InstallOCR: func(_ context.Context, done func(error)) { installs++; state = ocr.Installed; done(nil) },
+	}
+	tt := ui.NewTester(s.View, 1280, 760)
+	click(t, tt, "截图设置")
+	click(t, tt, "OCR 与图床")
+	check := func(label string, missing bool) {
+		t.Helper()
+		if !tt.HasText(label) || tt.HasText("安装 OCR 组件") != missing || tt.HasText("下载约 116 MB，包含两种模型和运行库") != missing {
+			t.Fatalf("unexpected OCR controls for %s", label)
+		}
+	}
+	check("OCR 组件已安装（Small 和 Tiny）", false)
+	state = ocr.Bundled
+	click(t, tt, "重新检查")
+	check("便携版已包含 OCR 组件（Small 和 Tiny）", false)
+	state = ocr.Damaged
+	click(t, tt, "重新检查")
+	check("OCR 组件校验失败，请检查本地文件", false)
+	state = ocr.Missing
+	click(t, tt, "重新检查")
+	check("安装 OCR 组件", true)
+	if installs != 0 {
+		t.Fatal("inspection triggered installation")
+	}
+	click(t, tt, "安装 OCR 组件")
+	check("OCR 组件已安装（Small 和 Tiny）", false)
+	if installs != 1 {
+		t.Fatal("expected a single install")
+	}
+}
 
 func testCaptureDocument(t *testing.T) *capture.Document {
 	t.Helper()
@@ -167,7 +209,7 @@ func TestCapturePreview(t *testing.T) {
 					s, _ := fixture(t)
 					s.page = "capture"
 					s.prefs.Theme = theme
-					s.d.Capture = &CaptureActions{}
+					s.d.Capture = &CaptureActions{InstallOCR: func(context.Context, func(error)) {}}
 					if mode == -1 {
 						p := testCaptureDocument(t)
 						_ = p.Add(capture.Mark{Kind: capture.Arrow, Points: []capture.Point{{X: 480, Y: 240}, {X: 420, Y: 150}}, Color: color.NRGBA{255, 59, 48, 255}, Width: 4})
@@ -181,6 +223,7 @@ func TestCapturePreview(t *testing.T) {
 					} else if mode >= 0 {
 						s.page = "capture-settings"
 						s.capture.settingsTab = mode
+						s.capture.ocrState = ocr.Installed
 					}
 					tt := ui.NewTester(s.View, size.w, size.h)
 					for _, a := range tt.AccessAll() {
